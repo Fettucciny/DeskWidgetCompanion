@@ -142,6 +142,8 @@ def handler_for(relay: Relay, version: str, behind_cloudflare: bool):
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    for noisy in ("httpx", "httpcore", "hpack"):  # httpx logs each request's URL, which holds the phone's token
+        logging.getLogger(noisy).setLevel(logging.WARNING)
     env = os.environ.get
     apns = Apns(env("RELAY_APNS_KEY_PATH", ""), env("RELAY_APNS_KEY_ID", ""), env("RELAY_APNS_TEAM_ID", ""),
                 env("RELAY_TOPIC", "com.fettucciny.deskwidget"))

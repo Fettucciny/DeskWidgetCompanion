@@ -32,7 +32,7 @@ struct ComputationLiveActivity: Widget {
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(spacing: 8) {
                         ForEach(state.jobs.prefix(2)) { job in
-                            JobLine(job: job)
+                            JobLine(job: job, compact: true)
                         }
                     }
                     .padding(.top, 4)
@@ -54,7 +54,11 @@ struct LockScreenView: View {
     let stale: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        // iOS gives a Lock Screen activity at most ~160 pt; taller content is centred and clipped.
+        // So: a header and at most two compact rows (title line + bar).
+        let shown = Array(state.jobs.prefix(2))
+        let more = max(0, state.running + (state.jobs.count - state.jobs.filter(\.isActive).count) - shown.count)
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "cpu").foregroundStyle(Palette.accent)
                 Text("Computation").font(.caption.weight(.semibold))
@@ -63,15 +67,18 @@ struct LockScreenView: View {
                     .font(.caption)
                     .foregroundStyle(stale ? Palette.warn : .secondary)
             }
-            ForEach(state.jobs) { job in
-                JobLine(job: job)
+            ForEach(shown) { job in
+                JobLine(job: job, compact: true)
             }
             if state.jobs.isEmpty {
                 Text("Nothing running").font(.caption).foregroundStyle(.secondary)
+            } else if more > 0 {
+                Text("+\(more) more").font(.caption2).foregroundStyle(.secondary)
             }
         }
         .foregroundStyle(.white)
-        .padding(14)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
     }
 }
 

@@ -82,6 +82,14 @@ struct JobLine: View {
                     Text(job.host).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 4)
+                if compact, job.isActive, let eta = job.eta, eta > Date() {
+                    // time left on the title line: the Lock Screen has room for little
+                    Text(timerInterval: Date()...eta, countsDown: true)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.trailing)
+                        .frame(maxWidth: 56, alignment: .trailing)
+                }
                 Text(job.figure)
                     .font(.caption.monospacedDigit().weight(.semibold))
                     .foregroundStyle(Palette.colour(job.state))
