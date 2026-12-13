@@ -1,0 +1,341 @@
+"""The relay's state and decisions: paired phones, their tokens, and which pushes a job list calls for.
+
+Everything here runs under one lock and does no I/O but writing `state.json`; pushes go to the
+`Sender` queue. `docs/PROTOCOL.md` describes what is sent when.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import logging
+import os
+import secrets
+import threading
+import time
+from pathlib import Path
+from typing import Callable
+
+from .apns import Push
+
+log = logging.getLogger("relay")
+
+ACTIVE = ("running", "quiet")
+ENDED = ("done", "failed", "lost")
+STATES = ACTIVE + ENDED + ("queued",)
+SHOWN = 3                      # jobs in the Live Activity
+TITLE_MAX, MESSAGE_MAX = 48, 80
+PROGRESS_EVERY_S = 60          # progress-only updates at most this often
+KEEPALIVE_S = 240              # ... and at least this often while active
+STALE_S = 600                  # the activity looks stale if no update comes for this long
+DISMISS_S = 900                # an ended activity stays on the Lock Screen this long
+ROTATE_S = 7.5 * 3600          # iOS ends an activity at 8 h: replace it before
+START_RETRY_S = 120            # push-to-start again if the phone reported no activity by then
+PAIR_CODE_S = 600
+PAIR_FAILS_MAX = 5
+IP_TRIES_MAX, IP_WINDOW_S = 20, 600
+
+
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _text(value, limit: int) -> str:
+    text = " ".join(str(value or "").split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _num(value) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number == number and abs(number) != float("inf") else None
+
+
+def job_view(job: dict, now: float) -> dict:
+    """One job as the app decodes it (PROTOCOL.md, `Job`)."""
+    state = job.get("state") if job.get("state") in STATES else "running"
+    eta, at = _num(job.get("eta")), _num(job.get("at")) or now
+    fraction = _num(job.get("fraction"))
+    return {
+        "id": _text(job.get("key") or job.get("id"), 120),
+        "title": _text(job.get("title"), TITLE_MAX),
+        "host": _text(job.get("host"), 32),
+        "state": state,
+        "fraction": None if fraction is None else min(1.0, max(0.0, fraction)),
+        "current": _num(job.get("current")),
+        "total": _num(job.get("total")),
+        "unit": _text(job.get("unit"), 16),
+        "batch": bool(job.get("batch")),
+        "etaAt": round(at + eta) if eta is not None and state in ACTIVE else None,
+        "startedAt": _num(job.get("started")) or now,
+        "endedAt": _num(job.get("ended")),
+        "message": _text(job.get("message"), MESSAGE_MAX),
+    }
+
+
+def content_state(jobs: list[dict], now: float) -> dict:
+    """The Live Activity's ContentState: running jobs (oldest first), then the newest finished."""
+    views = [job_view(j, now) for j in jobs]
+    running = sorted((v for v in views if v["state"] in ACTIVE), key=lambda v: v["startedAt"])
+    ended = sorted((v for v in views if v["state"] in ENDED), key=lambda v: -(v["endedAt"] or 0))
+    return {"jobs": (running + ended)[:SHOWN], "running": len(running),
+            "queued": sum(v["state"] == "queued" for v in views), "updatedAt": round(now)}
+
+
+def _signature(state: dict) -> str:
+    """What counts as a change worth a progress update (the update time and eta jitter don't)."""
+    jobs = [{**j, "etaAt": None if j["etaAt"] is None else j["etaAt"] // 30,
+             "fraction": None if j["fraction"] is None else round(j["fraction"], 3)} for j in state["jobs"]]
+    return json.dumps([jobs, state["running"], state["queued"]], sort_keys=True)
+
+
+def _states(state: dict) -> str:
+    """Which jobs are in which state: a change here is sent at once."""
+    return json.dumps([[j["id"], j["state"]] for j in state["jobs"]] + [state["running"], state["queued"]])
+
+
+class Relay:
+    def __init__(self, data_dir: Path, send: Callable[[list[Push]], None], clock: Callable[[], float] = time.time):
+        self.dir = Path(data_dir)
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.path = self.dir / "state.json"
+        self.send = send
+        self.clock = clock
+        self.lock = threading.RLock()
+        self.jobs: list[dict] = []
+        self.jobs_at = 0.0
+        self.pair: dict | None = None
+        self.ip_tries: dict[str, list[float]] = {}
+        self.devices: dict[str, dict] = {}
+        if self.path.exists():
+            try:
+                self.devices = json.loads(self.path.read_text("utf-8")).get("devices", {})
+            except (OSError, ValueError):
+                log.exception("state.json unreadable: starting with no phones")
+        self.widget_key = self._widget_key()
+
+    # ---------------------------------------------------------------- storage
+    def _widget_key(self) -> str:
+        path = self.dir / "widget_key"
+        if not path.exists():
+            path.write_text(secrets.token_urlsafe(32), "utf-8")
+            os.chmod(path, 0o600)
+            log.info("made a new widget key")
+        return path.read_text("utf-8").strip()
+
+    def _save(self) -> None:
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"devices": self.devices}, indent=1), "utf-8")
+        os.replace(tmp, self.path)
+
+    # ---------------------------------------------------------------- authentication
+    def widget_ok(self, token: str) -> bool:
+        return bool(token) and hmac.compare_digest(token.encode(), self.widget_key.encode())
+
+    def device_for(self, token: str) -> str | None:
+        if not token:
+            return None
+        wanted = _hash(token)
+        with self.lock:
+            for device_id, dev in self.devices.items():
+                if hmac.compare_digest(dev["token_hash"], wanted):
+                    return device_id
+        return None
+
+    # ---------------------------------------------------------------- pairing
+    def new_pair_code(self) -> dict:
+        with self.lock:
+            code = f"{secrets.randbelow(1_000_000):06d}"
+            self.pair = {"code": code, "expires": self.clock() + PAIR_CODE_S, "fails": 0}
+            log.info("pairing code made")
+            return {"code": code, "expires": round(self.pair["expires"])}
+
+    def redeem(self, code: str, device_id: str, name: str, ip: str) -> str | None:
+        """A token for the phone, or None (bad, used up or expired code; too many tries)."""
+        now = self.clock()
+        with self.lock:
+            tries = [t for t in self.ip_tries.get(ip, []) if now - t < IP_WINDOW_S]
+            tries.append(now)
+            self.ip_tries[ip] = tries
+            if len(tries) > IP_TRIES_MAX:
+                log.warning("pairing: too many tries from one address")
+                return None
+            pair = self.pair
+            if not pair or now > pair["expires"]:
+                return None
+            if not hmac.compare_digest(str(code).strip().encode(), pair["code"].encode()):
+                pair["fails"] += 1
+                if pair["fails"] >= PAIR_FAILS_MAX:
+                    self.pair = None
+                    log.warning("pairing: code ended after %d wrong tries", PAIR_FAILS_MAX)
+                return None
+            self.pair = None
+            device_id = _text(device_id, 64) or secrets.token_hex(8)
+            token = secrets.token_urlsafe(32)
+            self.devices[device_id] = {"name": _text(name, 60) or "iPhone", "paired": round(now),
+                                       "token_hash": _hash(token), "environment": "production",
+                                       "push_token": "", "start_token": "", "activity": None,
+                                       "starting": None, "dismissed": []}
+            self._save()
+            log.info("paired a phone (%d in all)", len(self.devices))
+            return token
+
+    def unpair(self, device_id: str) -> bool:
+        with self.lock:
+            if self.devices.pop(device_id, None) is None:
+                return False
+            self._save()
+            log.info("unpaired a phone (%d left)", len(self.devices))
+            return True
+
+    def device_list(self) -> list[dict]:
+        with self.lock:
+            return [{"id": i, "name": d["name"], "paired": d["paired"], "push": bool(d["push_token"]),
+                     "start": bool(d["start_token"]), "activity": bool((d["activity"] or {}).get("token"))}
+                    for i, d in self.devices.items()]
+
+    # ---------------------------------------------------------------- the phone's tokens
+    def update_device(self, device_id: str, body: dict) -> None:
+        with self.lock:
+            dev = self.devices[device_id]
+            if body.get("environment") in ("production", "development"):
+                dev["environment"] = body["environment"]
+            for slot in ("push_token", "start_token"):
+                if isinstance(body.get(slot), str):
+                    dev[slot] = _text(body[slot], 400)
+            if "activity" in body:
+                act = body["activity"]
+                if act is None:  # the user swiped it away: don't bring it back for the same jobs
+                    old = dev["activity"]
+                    dev["activity"] = None
+                    dev["starting"] = None
+                    if old and not old.get("ended"):
+                        dev["dismissed"] = [j["key"] for j in self.jobs if j.get("state") in ACTIVE]
+                elif isinstance(act, dict) and act.get("token"):
+                    old = dev["activity"] or {}
+                    same = old.get("id") == act.get("id")
+                    dev["activity"] = {"id": _text(act.get("id"), 80), "token": _text(act["token"], 400),
+                                       "started": old.get("started", self.clock()) if same else self.clock(),
+                                       "sig": old.get("sig", "") if same else "",
+                                       "states": old.get("states", "") if same else "",
+                                       "sent": old.get("sent", 0) if same else 0, "ended": False}
+                    dev["starting"] = None
+            self._save()
+            self._plan()  # a new activity gets the current state at once
+
+    def token_gone(self, push: Push) -> None:
+        with self.lock:
+            dev = self.devices.get(push.device)
+            if dev is None:
+                return
+            if push.slot == "activity":
+                if (dev["activity"] or {}).get("token") == push.token:
+                    dev["activity"] = None
+            elif dev.get(push.slot) == push.token:
+                dev[push.slot] = ""
+            self._save()
+
+    # ---------------------------------------------------------------- jobs in, pushes out
+    def post_jobs(self, jobs: list[dict], events: list[dict]) -> int:
+        with self.lock:
+            self.jobs = [j for j in jobs if isinstance(j, dict)][:200]
+            self.jobs_at = self.clock()
+            pushes = self._alerts(events)
+            self.send(pushes)
+            self._plan()
+            return len(self.devices)
+
+    def snapshot(self) -> dict:
+        with self.lock:
+            now = self.clock()
+            return {"state": content_state(self.jobs, now), "jobs": [job_view(j, now) for j in self.jobs],
+                    "at": round(self.jobs_at)}
+
+    def tick(self) -> None:
+        """Every ~30 s: keep-alive updates and replacing activities near iOS's 8-hour end."""
+        with self.lock:
+            self._plan()
+
+    def _alerts(self, events: list[dict]) -> list[Push]:
+        pushes = []
+        for event in events[:20]:
+            if not isinstance(event, dict) or event.get("kind") not in ENDED:
+                continue
+            payload = {"aps": {"alert": {"title": _text(event.get("title"), 60),
+                                         "body": _text(event.get("body"), 180)},
+                               "sound": "default", "thread-id": "computation", "category": "COMPUTATION"},
+                       "job": {"id": _text(event.get("id"), 120), "state": event["kind"]}}
+            for device_id, dev in self.devices.items():
+                if dev["push_token"]:
+                    pushes.append(Push(device_id, "push_token", dev["push_token"], dev["environment"], "alert",
+                                       payload, 10, note=f"job {event['kind']}"))
+        return pushes
+
+    def _plan(self) -> None:
+        now = self.clock()
+        state = content_state(self.jobs, now)
+        active_keys = [j.get("key") for j in self.jobs if j.get("state") in ACTIVE]
+        sig, states = _signature(state), _states(state)
+        pushes: list[Push] = []
+        changed = False
+        for device_id, dev in self.devices.items():
+            env = dev["environment"]
+            act = dev["activity"]
+
+            def activity_push(event: str, priority: int, note: str, extra: dict | None = None) -> Push:
+                aps = {"timestamp": int(now), "event": event, "content-state": state, **(extra or {})}
+                return Push(device_id, "activity", act["token"], env, "liveactivity", {"aps": aps}, priority,
+                            note=note)
+
+            if active_keys:
+                if act and act.get("token") and not act["ended"] and now - act["started"] > ROTATE_S:
+                    pushes.append(activity_push("end", 10, "activity replaced (8-hour limit)",
+                                                {"dismissal-date": int(now)}))
+                    dev["activity"] = act = None
+                    dev["dismissed"] = []
+                    changed = True
+                if not act or act["ended"]:
+                    if set(active_keys) <= set(dev.get("dismissed") or []):
+                        continue  # swiped away: wait for a new job
+                    if dev["start_token"] and (not dev["starting"] or now - dev["starting"] > START_RETRY_S):
+                        first = next(j for j in state["jobs"] if j["state"] in ACTIVE) if state["running"] else None
+                        aps = {"timestamp": int(now), "event": "start", "content-state": state,
+                               "attributes-type": "ComputationAttributes", "attributes": {"title": "Computation"},
+                               "stale-date": int(now + STALE_S),
+                               "alert": {"title": "Computation started",
+                                         "body": first["title"] if first else "A job is running"}}
+                        pushes.append(Push(device_id, "start_token", dev["start_token"], env, "liveactivity",
+                                           {"aps": aps}, 10, note="activity start"))
+                        dev["starting"] = now
+                        dev["dismissed"] = []
+                        changed = True
+                    continue
+                if not act.get("token"):
+                    continue
+                if states != act["states"]:
+                    priority, note = 10, "activity update (state)"
+                elif sig != act["sig"] and now - act["sent"] >= PROGRESS_EVERY_S:
+                    priority, note = 5, "activity update (progress)"
+                elif now - act["sent"] >= KEEPALIVE_S:
+                    priority, note = 5, "activity update (keep-alive)"
+                else:
+                    continue
+                pushes.append(activity_push("update", priority, note, {"stale-date": int(now + STALE_S)}))
+                act.update(sig=sig, states=states, sent=now)
+                changed = True
+            else:
+                dev["starting"] = None
+                if dev.get("dismissed"):
+                    dev["dismissed"] = []
+                    changed = True
+                if act and act.get("token") and not act["ended"]:
+                    pushes.append(activity_push("end", 10, "activity end", {"dismissal-date": int(now + DISMISS_S)}))
+                    act.update(ended=True, sig=sig, states=states, sent=now)
+                    changed = True
+        if changed:
+            self._save()
+        self.send(pushes)

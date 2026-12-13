@@ -1,0 +1,37 @@
+# DeskWidget Companion
+
+An iPhone companion for DeskWidget, a Windows desktop widget. Long computations that report
+their progress to DeskWidget show on the phone as a **Live Activity** (Lock Screen and Dynamic
+Island), and a **notification** arrives when one finishes or fails.
+
+| Part | Where | What it does |
+|---|---|---|
+| `server/` | A small container on the home server, public through a Cloudflare tunnel | Pairs phones, keeps their push tokens, sends every push through Apple (APNs) |
+| iOS app (to come) | Built by GitHub Actions, installed through TestFlight | Pairs once, hands over its tokens, shows the Live Activity and a list of jobs |
+| DeskWidget | The Windows PC | Posts its job list to the relay when it changes |
+
+How they talk: [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
+
+Nothing secret lives in this repository. The APNs key, the widget's key and the phones' tokens
+stay on the server (`/data`, `/secrets`); signing material for the app lives in GitHub secrets.
+
+## The relay
+
+```bash
+# tests (Windows: server\.venv\Scripts\python.exe)
+cd server && python -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirements-dev.txt
+.venv/bin/python -m pytest -q tests
+
+# deploy to the home server (Git Bash on the desktop PC)
+bash server/deploy/deploy.sh
+```
+
+First deploy:
+
+1. Put an APNs key (`.p8`, Apple Developer → Keys, "Apple Push Notifications service") in
+   `/mnt/user/appdata/deskwidget-relay/secrets/apns.p8` on the server
+   (`chown 99:100`, `chmod 400`). A team-scoped key works for every app of the team.
+2. Run `deploy.sh`. The relay makes its widget key in `/mnt/user/appdata/deskwidget-relay/data/widget_key`.
+3. In the Cloudflare dashboard, add a public hostname for the tunnel pointing at
+   `http://192.168.50.10:8485`.
+4. In DeskWidget's `config.json`, set `phone.url` to that hostname (see DeskWidget's README).

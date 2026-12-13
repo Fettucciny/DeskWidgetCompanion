@@ -1,0 +1,122 @@
+# DeskWidget Companion: protocol
+
+Three parties:
+
+- **DeskWidget** (the Windows desktop widget) watches long computations and posts the job list
+  to the relay whenever it changes.
+- **The relay** (`server/`, a small container on the home server, public through a Cloudflare
+  tunnel) keeps the paired phones and their push tokens and sends every push through APNs.
+- **The iOS app** pairs once, hands the relay its tokens, and shows the jobs as a Live Activity,
+  in notifications and in its own list.
+
+Nothing secret is in this repository. The APNs key, the widget's key and phones' tokens live
+only on the server (`/data`) and in the widget's Windows Credential Manager.
+
+All bodies are JSON. Times are **Unix epoch seconds as numbers** (decode them as `Double` and
+make `Date(timeIntervalSince1970:)`; Swift's default `Date` decoding counts from 2001).
+Authentication is `Authorization: Bearer <token>`.
+
+## Pairing
+
+1. In DeskWidget: right-click the Computation window → **Pair a phone…**. It asks the relay
+   (`POST /v1/widget/pair`) for a 6-digit code, valid 10 minutes, and shows it with the relay's
+   address.
+2. In the app: enter the address and the code. The app sends
+
+   ```
+   POST /v1/pair   {"code": "123456", "device_id": "<UUID, made once per install>", "name": "Jerry's iPhone"}
+   → 200 {"token": "<device token for the relay, keep it in the Keychain>"}
+   → 403 {"error": "bad code"}     (5 wrong tries end the code; 20 tries an IP per 10 minutes)
+   ```
+
+   Pairing again with the same `device_id` replaces that device's old token.
+
+## The phone's calls (Bearer = the token from pairing)
+
+```
+PUT /v1/device        any subset of:
+  {"environment": "production" | "development",     // TestFlight/App Store = production; Xcode builds = development
+   "push_token": "<hex>",                           // UIApplication device token: alerts
+   "start_token": "<hex>",                          // Activity<ComputationAttributes>.pushToStartTokenUpdates
+   "activity": {"id": "<Activity.id>", "token": "<hex>"}}   // the running activity's pushTokenUpdates
+  → 200 {"ok": true}
+  Send each token whenever iOS hands out a new one (they change). Send "activity" for an
+  activity the relay started (push-to-start) and for one the app started itself.
+  {"activity": null} says the activity is gone (the user swiped it away).
+
+GET /v1/jobs          → 200 {"state": <ContentState>, "jobs": [<all jobs, same shape>], "at": <epoch>}
+DELETE /v1/device     → 200 (unpair this phone)
+401 on any call = the token is no longer valid: show pairing again.
+```
+
+## The Live Activity
+
+```swift
+struct ComputationAttributes: ActivityAttributes {
+    struct ContentState: Codable, Hashable {
+        var jobs: [Job]          // at most 3: running ones (oldest first), then the newest finished
+        var running: Int         // jobs running now (more than `jobs` may show)
+        var queued: Int          // jobs waiting their turn
+        var updatedAt: Double    // epoch
+    }
+    var title: String            // "Computation"
+}
+
+struct Job: Codable, Hashable {
+    var id: String
+    var title: String            // at most 48 characters
+    var host: String             // "" = the desktop PC, else e.g. "tower"
+    var state: String            // running | quiet | queued | done | failed | lost
+    var fraction: Double?        // 0...1; nil = unknown (show an indeterminate bar)
+    var current: Double?
+    var total: Double?
+    var unit: String             // "", "%", "steps", "runs", …
+    var batch: Bool              // counts whole runs: draw `total` small segments, `current` filled
+    var etaAt: Double?           // epoch when it should finish (ProgressView(timerInterval:) / Text(timerInterval:))
+    var startedAt: Double
+    var endedAt: Double?
+    var message: String          // at most 80 characters
+}
+```
+
+States: `quiet` = running but no news for a while (amber); `lost` = its process ended without
+saying done (red, "stopped").
+
+What the relay sends (topic `com.fettucciny.deskwidget.push-type.liveactivity`):
+
+| When | Push |
+|---|---|
+| A job starts and the phone shows no activity | **push-to-start** to `start_token`: `event: start`, `attributes-type: ComputationAttributes`, `attributes: {"title": "Computation"}`, an alert ("Computation started", the job's title, no sound) |
+| A job starts, ends or changes state | **update**, priority 10, at once |
+| Progress only | **update**, priority 5, at most once a minute; every 4 minutes even without change, so `stale-date` (now + 10 min) only passes when the PC stops reporting |
+| No job runs any more | **end** with the final state, `dismissal-date` now + 15 min |
+| An activity has run 7.5 hours | **end** it and push-to-start a new one (iOS ends activities at 8 hours) |
+
+A job that ends also gets an ordinary **notification** to `push_token` (topic
+`com.fettucciny.deskwidget`, `thread-id: computation`, `category: COMPUTATION`), only for jobs that
+ran at least a minute, as DeskWidget's own toast:
+
+```
+{"aps": {"alert": {"title": "Computation finished", "body": "F1 study · took 3 h 12 min"}, "sound": "default",
+         "thread-id": "computation"},
+ "job": {"id": "…", "state": "done"}}
+```
+
+Tokens APNs calls gone (410, `BadDeviceToken`, `Unregistered`) are dropped by the relay; the app
+sends new ones when it next runs.
+
+## The widget's calls (Bearer = the widget key, `/data/widget_key` on the server)
+
+```
+POST /v1/widget/jobs   {"jobs": [<Job as DeskWidget's computation.Job: key, title, state, fraction, current,
+                                  total, unit, message, started, updated, ended, host, eta, at, batch>],
+                        "events": [{"kind": "done" | "failed" | "lost", "id": "<key>", "title": "…", "body": "…"}]}
+                       → 200 {"devices": <paired phones>}
+POST /v1/widget/pair   → 200 {"code": "123456", "expires": <epoch>}
+GET  /v1/widget/devices → 200 {"devices": [{"id", "name", "paired", "push": bool, "start": bool, "activity": bool}]}
+DELETE /v1/widget/devices/<id>
+GET  /health           → 200 {"ok": true, "version": "…"}   (no key)
+```
+
+The widget posts at once when a job's state changes, otherwise at most every 30 seconds while a
+job runs. The relay keeps the last list in memory only.

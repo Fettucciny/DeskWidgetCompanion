@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.p8
+*.p12
+*.mobileprovision
+server/data/
+*.xcodeproj/
+build/
+DerivedData/
+.DS_Store

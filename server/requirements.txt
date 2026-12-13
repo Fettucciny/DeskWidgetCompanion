@@ -1,0 +1,2 @@
+httpx[http2]==0.29.0   # APNs needs HTTP/2
+cryptography==51.0.1   # signs the APNs token

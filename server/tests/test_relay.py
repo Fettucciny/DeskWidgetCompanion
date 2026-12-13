@@ -1,0 +1,227 @@
+"""The relay's decisions, with a fake clock and APNs recording instead of sending."""
+from __future__ import annotations
+
+import json
+import threading
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+import pytest
+
+from relay.apns import Apns
+from relay.live import KEEPALIVE_S, ROTATE_S
+from relay.main import build, handler_for
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.t = 1_800_000_000.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+@pytest.fixture
+def env(tmp_path):
+    clock = Clock()
+    apns = Apns(memory=True)
+    relay, sender = build(tmp_path, apns, clock)
+
+    def sent():
+        sender.drain()
+        out = list(apns.sent)
+        apns.sent.clear()
+        return out
+
+    return relay, clock, sent
+
+
+def job(key="a.json", state="running", fraction=0.1, **kw):
+    return {"key": key, "title": "F1 study", "state": state, "fraction": fraction, "current": None, "total": None,
+            "unit": "", "message": "", "started": 1_799_999_000.0, "updated": 1_800_000_000.0, "ended": None,
+            "host": "", "eta": 600, "at": 1_800_000_000.0, "batch": False, **kw}
+
+
+def paired(relay, start=True, push=True):
+    code = relay.new_pair_code()["code"]
+    token = relay.redeem(code, "dev1", "Test phone", "1.2.3.4")
+    device = relay.device_for(token)
+    relay.update_device(device, {"environment": "development", "push_token": "p" * 64 if push else "",
+                                 "start_token": "s" * 64 if start else ""})
+    return device, token
+
+
+def test_pairing_code_works_once(env):
+    relay, clock, _ = env
+    code = relay.new_pair_code()["code"]
+    assert relay.redeem("000000" if code != "000000" else "111111", "d", "n", "ip") is None
+    token = relay.redeem(code, "d", "n", "ip")
+    assert token and relay.device_for(token) == "d"
+    assert relay.redeem(code, "d2", "n", "ip") is None  # used up
+    assert relay.device_for("nonsense") is None
+
+
+def test_pairing_code_dies_after_wrong_tries_and_expiry(env):
+    relay, clock, _ = env
+    code = relay.new_pair_code()["code"]
+    wrong = "000000" if code != "000000" else "111111"
+    for _ in range(5):
+        assert relay.redeem(wrong, "d", "n", "ip") is None
+    assert relay.redeem(code, "d", "n", "ip") is None
+    code = relay.new_pair_code()["code"]
+    clock.t += 601
+    assert relay.redeem(code, "d", "n", "ip2") is None
+
+
+def test_start_update_progress_end(env):
+    relay, clock, sent = env
+    device, _ = paired(relay)
+    assert sent() == []
+
+    relay.post_jobs([job()], [])
+    [start] = sent()
+    assert (start.kind, start.slot, start.environment) == ("liveactivity", "start_token", "development")
+    aps = start.payload["aps"]
+    assert aps["event"] == "start" and aps["attributes-type"] == "ComputationAttributes"
+    assert aps["content-state"]["jobs"][0]["etaAt"] == 1_800_000_600
+    assert aps["alert"]["title"] == "Computation started"
+
+    relay.post_jobs([job(fraction=0.2)], [])
+    assert sent() == []  # waiting for the phone to report the activity
+
+    relay.update_device(device, {"activity": {"id": "A1", "token": "t" * 64}})
+    [first] = sent()
+    assert first.slot == "activity" and first.priority == 10 and first.payload["aps"]["event"] == "update"
+
+    clock.t += 30
+    relay.post_jobs([job(fraction=0.3)], [])
+    assert sent() == []  # progress only, under a minute
+    clock.t += 31
+    relay.post_jobs([job(fraction=0.4)], [])
+    [progress] = sent()
+    assert progress.priority == 5
+
+    clock.t += 5
+    relay.post_jobs([job(fraction=0.4), job("b.json")], [])
+    [state_change] = sent()
+    assert state_change.priority == 10 and state_change.payload["aps"]["content-state"]["running"] == 2
+
+    clock.t += KEEPALIVE_S
+    relay.tick()
+    [keepalive] = sent()
+    assert keepalive.priority == 5
+
+    done = [job(state="done", ended=clock.t), job("b.json", state="done", ended=clock.t)]
+    relay.post_jobs(done, [{"kind": "done", "id": "a.json", "title": "Computation finished", "body": "F1 · took 1 h"}])
+    pushes = sent()
+    assert [(p.kind, p.slot) for p in pushes] == [("alert", "push_token"), ("liveactivity", "activity")]
+    assert pushes[0].payload["aps"]["alert"]["body"] == "F1 · took 1 h"
+    assert pushes[1].payload["aps"]["event"] == "end" and "dismissal-date" in pushes[1].payload["aps"]
+
+    relay.post_jobs(done, [])
+    assert sent() == []  # ended once
+
+    relay.post_jobs([job("c.json")], [])
+    [again] = sent()
+    assert again.slot == "start_token"  # a new job: a new activity
+
+
+def test_swiped_away_stays_away_until_a_new_job(env):
+    relay, clock, sent = env
+    device, _ = paired(relay)
+    relay.post_jobs([job()], [])
+    relay.update_device(device, {"activity": {"id": "A1", "token": "t" * 64}})
+    sent()
+    relay.update_device(device, {"activity": None})
+    clock.t += 600
+    relay.post_jobs([job(fraction=0.9)], [])
+    relay.tick()
+    assert sent() == []
+    relay.post_jobs([job(fraction=0.9), job("b.json")], [])
+    [start] = sent()
+    assert start.slot == "start_token"
+
+
+def test_replaced_before_eight_hours(env):
+    relay, clock, sent = env
+    device, _ = paired(relay)
+    relay.post_jobs([job()], [])
+    relay.update_device(device, {"activity": {"id": "A1", "token": "t" * 64}})
+    sent()
+    clock.t += ROTATE_S + 1
+    relay.tick()
+    end, start = sent()
+    assert end.payload["aps"]["event"] == "end" and start.slot == "start_token"
+
+
+def test_push_to_start_retried_if_no_activity_reported(env):
+    relay, clock, sent = env
+    paired(relay)
+    relay.post_jobs([job()], [])
+    assert len(sent()) == 1
+    clock.t += 60
+    relay.tick()
+    assert sent() == []
+    clock.t += 61
+    relay.tick()
+    assert len(sent()) == 1
+
+
+def test_gone_tokens_are_dropped(env):
+    relay, clock, sent = env
+    device, _ = paired(relay)
+    relay.update_device(device, {"push_token": "gone" + "p" * 60})
+    relay.post_jobs([job(state="failed", ended=clock.t)], [{"kind": "failed", "id": "a", "title": "x", "body": "y"}])
+    sent()
+    assert relay.devices[device]["push_token"] == ""
+
+
+def test_state_size_and_order(env):
+    relay, clock, _ = env
+    jobs = [job(f"r{i}.json", started=1_799_000_000.0 + i) for i in range(5)]
+    jobs += [job("q.json", state="queued"), job("d.json", state="done", ended=clock.t, title="x" * 200)]
+    relay.post_jobs(jobs, [])
+    state = relay.snapshot()["state"]
+    assert [j["id"] for j in state["jobs"]] == ["r0.json", "r1.json", "r2.json"]
+    assert state["running"] == 5 and state["queued"] == 1
+    payload = {"aps": {"event": "update", "content-state": state, "timestamp": 1, "stale-date": 1}}
+    assert len(json.dumps(payload)) < 4096
+
+
+def test_http_round_trip(tmp_path):
+    apns = Apns(memory=True)
+    relay, sender = build(tmp_path, apns)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler_for(relay, "test", False))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+
+    def call(method, path, body=None, token=""):
+        req = urllib.request.Request(base + path, method=method, data=None if body is None else json.dumps(body).encode(),
+                                     headers={"Authorization": f"Bearer {token}"} if token else {})
+        try:
+            with urllib.request.urlopen(req) as resp:
+                return resp.status, json.loads(resp.read())
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read() or b"{}")
+
+    try:
+        assert call("GET", "/health")[1]["ok"] is True
+        assert call("POST", "/v1/widget/pair", {})[0] == 401
+        assert call("GET", "/v1/jobs")[0] == 401
+        status, pair = call("POST", "/v1/widget/pair", {}, relay.widget_key)
+        assert status == 200 and len(pair["code"]) == 6
+        assert call("POST", "/v1/pair", {"code": "x", "device_id": "d"})[0] == 403
+        status, body = call("POST", "/v1/pair", {"code": pair["code"], "device_id": "d", "name": "Phone"})
+        token = body["token"]
+        assert call("PUT", "/v1/device", {"start_token": "s" * 64, "environment": "production"}, token)[0] == 200
+        assert call("POST", "/v1/widget/jobs", {"jobs": [job()], "events": []}, relay.widget_key) == (200, {"devices": 1})
+        status, snap = call("GET", "/v1/jobs", token=token)
+        assert snap["state"]["running"] == 1
+        sender.drain()
+        assert [p.slot for p in apns.sent] == ["start_token"]
+        assert call("GET", "/v1/widget/devices", token=relay.widget_key)[1]["devices"][0]["start"] is True
+        assert call("DELETE", "/v1/device", token=token)[0] == 200
+        assert call("GET", "/v1/jobs", token=token)[0] == 401
+    finally:
+        server.shutdown()
