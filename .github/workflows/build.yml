@@ -1,0 +1,38 @@
+name: Build
+
+# Unsigned compile check for pull requests (no secrets: forks of this public repo can run it),
+# and the relay's tests.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build without signing
+        run: |
+          XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          brew install xcodegen
+          xcodegen generate
+          set -o pipefail
+          xcodebuild build -project DeskWidget.xcodeproj -scheme DeskWidget -configuration Debug \
+            -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO | tee build.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)"
+
+  relay:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: |
+          cd server
+          pip install -r requirements.txt -r requirements-dev.txt
+          python -m pytest -q tests

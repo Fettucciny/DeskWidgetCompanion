@@ -1,0 +1,131 @@
+import ActivityKit
+import Foundation
+import UIKit
+import UserNotifications
+
+/// Hands this phone's push tokens to the relay whenever iOS gives out new ones: the device token
+/// (notifications), the push-to-start token (the relay starts the Live Activity) and each running
+/// activity's update token. Started at launch, also when iOS wakes the app in the background just to
+/// give it a token (after the relay pushed an activity to start).
+@MainActor
+final class Tokens {
+    static let shared = Tokens()
+
+    /// Debug builds (from Xcode) get Apple's sandbox pushes; TestFlight gets production.
+    static var environment: String {
+        #if DEBUG
+        "development"
+        #else
+        "production"
+        #endif
+    }
+
+    private let defaults = UserDefaults.standard
+    private var watching = false
+    private var observed: Set<String> = []
+
+    private var pushToken: String? {
+        get { defaults.string(forKey: "token.push") }
+        set { defaults.set(newValue, forKey: "token.push") }
+    }
+    private var startToken: String? {
+        get { defaults.string(forKey: "token.start") }
+        set { defaults.set(newValue, forKey: "token.start") }
+    }
+    /// The activity the relay updates: its id and token.
+    private var activity: (id: String, token: String)?
+
+    func start() {
+        guard !watching else { return }
+        watching = true
+        Task {
+            for await data in Activity<ComputationAttributes>.pushToStartTokenUpdates {
+                startToken = Tokens.hex(data)
+                await send(["start_token": Tokens.hex(data)])
+            }
+        }
+        Task {
+            for await activity in Activity<ComputationAttributes>.activityUpdates {
+                observe(activity)
+            }
+        }
+        for activity in Activity<ComputationAttributes>.activities {
+            observe(activity)
+        }
+    }
+
+    /// After pairing, or when the app opens: everything the relay should know.
+    func sendAll() async {
+        var body: [String: Any] = ["environment": Tokens.environment]
+        if let pushToken { body["push_token"] = pushToken }
+        if let startToken { body["start_token"] = startToken }
+        if let activity { body["activity"] = ["id": activity.id, "token": activity.token] }
+        await send(body)
+    }
+
+    func didRegister(_ token: Data) {
+        let hex = Tokens.hex(token)
+        guard hex != pushToken || !Relay.shared.isPaired else { return }
+        pushToken = hex
+        Task { await send(["push_token": hex]) }
+    }
+
+    /// Asks for notification permission once, then registers with Apple (-> didRegister).
+    func enableNotifications() async {
+        let center = UNUserNotificationCenter.current()
+        var settings = await center.notificationSettings()
+        if settings.authorizationStatus == .notDetermined {
+            _ = try? await center.requestAuthorization(options: [.alert, .sound])
+            settings = await center.notificationSettings()
+        }
+        if settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional {
+            UIApplication.shared.registerForRemoteNotifications()
+        }
+    }
+
+    /// The app can start the activity itself (if the relay's push-to-start didn't, or it was swiped away).
+    func showActivity(_ state: ComputationAttributes.ContentState) throws {
+        let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(600))
+        let started = try Activity<ComputationAttributes>.request(attributes: ComputationAttributes(title: "Computation"),
+                                           content: content, pushType: .token)
+        observe(started)
+    }
+
+    var hasActivity: Bool {
+        Activity<ComputationAttributes>.activities.contains { $0.activityState == .active || $0.activityState == .stale }
+    }
+
+    private func observe(_ activity: Activity<ComputationAttributes>) {
+        guard !observed.contains(activity.id) else { return }
+        observed.insert(activity.id)
+        Task {
+            for await data in activity.pushTokenUpdates {
+                let hex = Tokens.hex(data)
+                self.activity = (activity.id, hex)
+                await send(["environment": Tokens.environment, "activity": ["id": activity.id, "token": hex]])
+            }
+        }
+        Task {
+            for await state in activity.activityStateUpdates {
+                guard state == .dismissed || state == .ended else { continue }
+                if self.activity?.id == activity.id {
+                    self.activity = nil
+                    // swiped away (or gone after its end): the relay waits for a new job before showing one again
+                    if state == .dismissed { await send(["activity": NSNull()]) }
+                }
+            }
+        }
+    }
+
+    private func send(_ body: [String: Any]) async {
+        guard Relay.shared.isPaired else { return }  // kept; sent by sendAll() after pairing
+        // a few seconds of background time, in case iOS woke the app only for this
+        let task = UIApplication.shared.beginBackgroundTask(withName: "tokens")
+        defer { UIApplication.shared.endBackgroundTask(task) }
+        try? await Relay.shared.updateDevice(body)
+    }
+
+    static func hex(_ data: Data) -> String {
+        data.map { String(format: "%02x", $0) }.joined()
+    }
+}

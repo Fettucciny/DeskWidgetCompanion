@@ -7,7 +7,7 @@ Island), and a **notification** arrives when one finishes or fails.
 | Part | Where | What it does |
 |---|---|---|
 | `server/` | A small container on the home server, public through a Cloudflare tunnel | Pairs phones, keeps their push tokens, sends every push through Apple (APNs) |
-| iOS app (to come) | Built by GitHub Actions, installed through TestFlight | Pairs once, hands over its tokens, shows the Live Activity and a list of jobs |
+| `App/`, `Activity/`, `Shared/` | The iOS app (iOS 17.2+), built by GitHub Actions, installed through TestFlight | Pairs once, hands over its tokens, shows the Live Activity and a list of jobs |
 | DeskWidget | The Windows PC | Posts its job list to the relay when it changes |
 
 How they talk: [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
@@ -35,3 +35,18 @@ First deploy:
 3. In the Cloudflare dashboard, add a public hostname for the tunnel pointing at
    `http://192.168.50.10:8485`.
 4. In DeskWidget's `config.json`, set `phone.url` to that hostname (see DeskWidget's README).
+
+## The app
+
+No Mac needed: GitHub Actions generates the Xcode project from `project.yml` (XcodeGen), builds,
+signs and uploads to TestFlight on every push to `main` that changes the app
+(`.github/workflows/testflight.yml`). Pull requests get an unsigned compile check (`build.yml`).
+
+- Bundle IDs `com.fettucciny.deskwidget` (Push Notifications on) and
+  `com.fettucciny.deskwidget.activity` (the Live Activity extension), team `743LM73KKN`.
+- Signing: the team's Apple Distribution certificate and the profiles "DeskWidget App Store" and
+  "DeskWidget Activity App Store", kept as repository secrets (list in `testflight.yml`). After a
+  capability change, remake the profile and its secret.
+- **Pairing:** in DeskWidget, right-click the Computation window → **Pair a phone…**, then enter
+  the server and code in the app.
+- The icon is drawn by `tools/make_icon.py`.
