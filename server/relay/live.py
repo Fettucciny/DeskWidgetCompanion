@@ -10,6 +10,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import threading
 import time
@@ -23,7 +24,11 @@ log = logging.getLogger("relay")
 ACTIVE = ("running", "quiet")
 ENDED = ("done", "failed", "lost")
 STATES = ACTIVE + ENDED + ("queued",)
-SHOWN = 3                      # jobs in the Live Activity
+SHOWN = 5                      # jobs in the Live Activity (the app shows what fits)
+BATCHES_SHOWN = 2              # batches are pinned first, at most this many
+COLOURS = 6                    # the app's palette: each current job gets its own
+LEAD_TURN_S = 60               # the Dynamic Island moves to the next job this often (with an update)
+_PROGRAMS = {"comsol", "matlab", "python", "python3", "blender", "ffmpeg", "job", "task", "run", "the", "a", "an"}
 TITLE_MAX, MESSAGE_MAX = 48, 80
 PROGRESS_EVERY_S = 60          # progress-only updates at most this often
 KEEPALIVE_S = 240              # ... and at least this often while active
@@ -55,7 +60,23 @@ def _num(value) -> float | None:
     return number if number == number and abs(number) != float("inf") else None
 
 
-def job_view(job: dict, now: float) -> dict:
+def short_title(title: str, limit: int = 10) -> str:
+    """A label for a small gauge: brackets and program names dropped, a code-like name kept whole.
+    "COMSOL F1-TB-4Hz hSkMC tetanus at 4 Hz" -> "F1-TB-4Hz"; "F1 study (COMSOL batch)" -> "F1 study"."""
+    text = re.sub(r"[\(\[\{][^\)\]\}]*[\)\]\}]?", " ", str(title or ""))
+    words = [w.strip(":,;·-–—") for w in text.split()]
+    words = [w for w in words if w and w.lower() not in _PROGRAMS] or [w for w in str(title or "").split() if w]
+    if not words:
+        return ""
+    out = words[0]
+    for word in words[1:]:
+        if len(out) >= 6 or len(out) + 1 + len(word) > limit:
+            break
+        out += " " + word
+    return out if len(out) <= limit else out[: limit - 1] + "…"
+
+
+def job_view(job: dict, now: float, colour: int | None = None) -> dict:
     """One job as the app decodes it (PROTOCOL.md, `Job`)."""
     state = job.get("state") if job.get("state") in STATES else "running"
     eta, at = _num(job.get("eta")), _num(job.get("at")) or now
@@ -74,23 +95,44 @@ def job_view(job: dict, now: float) -> dict:
         "startedAt": _num(job.get("started")) or now,
         "endedAt": _num(job.get("ended")),
         "message": _text(job.get("message"), MESSAGE_MAX),
+        "short": short_title(job.get("title")),
+        "colour": colour,
     }
 
 
-def content_state(jobs: list[dict], now: float) -> dict:
-    """The Live Activity's ContentState: running jobs (oldest first), then the newest finished."""
-    views = [job_view(j, now) for j in jobs]
-    running = sorted((v for v in views if v["state"] in ACTIVE), key=lambda v: v["startedAt"])
+def content_state(jobs: list[dict], now: float, colours: dict[str, int] | None = None) -> dict:
+    """The Live Activity's ContentState: running batches pinned first (oldest first), then running
+    jobs, then the newest finished. `lead` is the job the Dynamic Island shows: a batch while any
+    runs, else a single job; it moves to the next one every LEAD_TURN_S."""
+    colours = colours or {}
+    views = [job_view(j, now, colours.get(str(j.get("key") or j.get("id")))) for j in jobs]
+    by_start = lambda v: v["startedAt"]
+    batches = sorted((v for v in views if v["state"] in ACTIVE and v["batch"]), key=by_start)
+    singles = sorted((v for v in views if v["state"] in ACTIVE and not v["batch"]), key=by_start)
     ended = sorted((v for v in views if v["state"] in ENDED), key=lambda v: -(v["endedAt"] or 0))
-    return {"jobs": (running + ended)[:SHOWN], "running": len(running),
+    shown = (batches[:BATCHES_SHOWN] + singles + batches[BATCHES_SHOWN:] + ended)[:SHOWN]
+    pool = [i for i, v in enumerate(shown) if v["state"] in ACTIVE and v["batch"]] or            [i for i, v in enumerate(shown) if v["state"] in ACTIVE]
+    lead = pool[int(now // LEAD_TURN_S) % len(pool)] if pool else (0 if shown else None)
+    return {"jobs": shown, "running": len(batches) + len(singles), "lead": lead,
             "queued": sum(v["state"] == "queued" for v in views), "updatedAt": round(now)}
+
+
+def assign_colours(jobs: list[dict], colours: dict[str, int]) -> dict[str, int]:
+    """Each current job keeps its colour; a new one takes the first colour no current job has."""
+    keys = [str(j.get("key") or j.get("id")) for j in jobs if j.get("state") != "queued"]
+    kept = {k: c for k, c in colours.items() if k in keys}
+    for key in keys:
+        if key not in kept:
+            used = set(kept.values())
+            kept[key] = next((c for c in range(COLOURS) if c not in used), len(kept) % COLOURS)
+    return kept
 
 
 def _signature(state: dict) -> str:
     """What counts as a change worth a progress update (the update time and eta jitter don't)."""
     jobs = [{**j, "etaAt": None if j["etaAt"] is None else j["etaAt"] // 30,
              "fraction": None if j["fraction"] is None else round(j["fraction"], 3)} for j in state["jobs"]]
-    return json.dumps([jobs, state["running"], state["queued"]], sort_keys=True)
+    return json.dumps([jobs, state["running"], state["queued"], state.get("lead")], sort_keys=True)
 
 
 def _states(state: dict) -> str:
@@ -108,6 +150,7 @@ class Relay:
         self.lock = threading.RLock()
         self.jobs: list[dict] = []
         self.jobs_at = 0.0
+        self.colours: dict[str, int] = {}
         self.pair: dict | None = None
         self.ip_tries: dict[str, list[float]] = {}
         self.devices: dict[str, dict] = {}
@@ -243,6 +286,7 @@ class Relay:
     def post_jobs(self, jobs: list[dict], events: list[dict]) -> int:
         with self.lock:
             self.jobs = [j for j in jobs if isinstance(j, dict)][:200]
+            self.colours = assign_colours(self.jobs, self.colours)
             self.jobs_at = self.clock()
             pushes = self._alerts(events)
             self.send(pushes)
@@ -252,7 +296,8 @@ class Relay:
     def snapshot(self) -> dict:
         with self.lock:
             now = self.clock()
-            return {"state": content_state(self.jobs, now), "jobs": [job_view(j, now) for j in self.jobs],
+            return {"state": content_state(self.jobs, now, self.colours),
+                    "jobs": [job_view(j, now, self.colours.get(str(j.get("key")))) for j in self.jobs],
                     "at": round(self.jobs_at)}
 
     def tick(self) -> None:
@@ -277,7 +322,7 @@ class Relay:
 
     def _plan(self) -> None:
         now = self.clock()
-        state = content_state(self.jobs, now)
+        state = content_state(self.jobs, now, self.colours)
         active_keys = [j.get("key") for j in self.jobs if j.get("state") in ACTIVE]
         sig, states = _signature(state), _states(state)
         pushes: list[Push] = []

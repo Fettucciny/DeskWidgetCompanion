@@ -179,14 +179,44 @@ def test_gone_tokens_are_dropped(env):
 
 def test_state_size_and_order(env):
     relay, clock, _ = env
-    jobs = [job(f"r{i}.json", started=1_799_000_000.0 + i) for i in range(5)]
+    jobs = [job(f"r{i}.json", started=1_799_000_000.0 + i, title="COMSOL " + "y" * 120) for i in range(6)]
     jobs += [job("q.json", state="queued"), job("d.json", state="done", ended=clock.t, title="x" * 200)]
     relay.post_jobs(jobs, [])
     state = relay.snapshot()["state"]
-    assert [j["id"] for j in state["jobs"]] == ["r0.json", "r1.json", "r2.json"]
-    assert state["running"] == 5 and state["queued"] == 1
+    assert [j["id"] for j in state["jobs"]] == ["r0.json", "r1.json", "r2.json", "r3.json", "r4.json"]
+    assert state["running"] == 6 and state["queued"] == 1
     payload = {"aps": {"event": "update", "content-state": state, "timestamp": 1, "stale-date": 1}}
     assert len(json.dumps(payload)) < 4096
+
+
+def test_batches_pinned_first_and_lead(env):
+    relay, clock, _ = env
+    jobs = [job("a.json", started=1.0), job("b.json", started=2.0, batch=True, total=8, current=5),
+            job("c.json", started=3.0), job("d.json", started=4.0, batch=True, total=4, current=1)]
+    relay.post_jobs(jobs, [])
+    state = relay.snapshot()["state"]
+    assert [j["id"] for j in state["jobs"]] == ["b.json", "d.json", "a.json", "c.json"]
+    leads = set()
+    for _ in range(4):
+        leads.add(relay.snapshot()["state"]["lead"])
+        clock.t += 60
+    assert leads == {0, 1}  # batches only while one runs
+    relay.post_jobs([job("a.json", started=1.0), job("c.json", started=3.0)], [])
+    leads = set()
+    for _ in range(4):
+        leads.add(relay.snapshot()["state"]["lead"])
+        clock.t += 60
+    assert leads == {0, 1}  # then the single jobs
+
+
+def test_colours_stay_and_differ(env):
+    relay, clock, _ = env
+    relay.post_jobs([job("a.json"), job("b.json")], [])
+    first = {j["id"]: j["colour"] for j in relay.snapshot()["jobs"]}
+    assert len(set(first.values())) == 2
+    relay.post_jobs([job("b.json"), job("c.json")], [])
+    second = {j["id"]: j["colour"] for j in relay.snapshot()["jobs"]}
+    assert second["b.json"] == first["b.json"] and second["c.json"] != second["b.json"]
 
 
 def test_http_round_trip(tmp_path):

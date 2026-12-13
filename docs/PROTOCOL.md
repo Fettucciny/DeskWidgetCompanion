@@ -54,10 +54,13 @@ DELETE /v1/device     → 200 (unpair this phone)
 ```swift
 struct ComputationAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
-        var jobs: [Job]          // at most 3: running ones (oldest first), then the newest finished
+        var jobs: [Job]          // at most 5: running batches (at most 2, oldest first), running jobs
+                                 // (oldest first), then the newest finished; the app shows what fits
         var running: Int         // jobs running now (more than `jobs` may show)
         var queued: Int          // jobs waiting their turn
         var updatedAt: Double    // epoch
+        var lead: Int?           // index in `jobs` the Dynamic Island shows: a running batch while any
+                                 // runs, else a running job; moves to the next every minute
     }
     var title: String            // "Computation"
 }
@@ -76,6 +79,8 @@ struct Job: Codable, Hashable {
     var startedAt: Double
     var endedAt: Double?
     var message: String          // at most 80 characters
+    var short: String?           // label for small spaces, made by the relay ("F1-TB-4Hz", "F1 study")
+    var colour: Int?             // 0...5, the job's colour; no two current jobs share one, a job keeps its own
 }
 ```
 

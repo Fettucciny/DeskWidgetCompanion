@@ -1,14 +1,16 @@
 import ActivityKit
 import Foundation
+import SwiftUI
 
 /// The Live Activity's data. The relay sends `ContentState` as JSON in every push (docs/PROTOCOL.md),
 /// so names and shapes here must stay as they are there. Times are epoch seconds (Double).
 struct ComputationAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
-        var jobs: [Job]          // at most 3: running ones (oldest first), then the newest finished
+        var jobs: [Job]          // at most 5: running batches first, then running jobs, then the newest finished
         var running: Int
         var queued: Int
         var updatedAt: Double
+        var lead: Int? = nil     // index in `jobs` the Dynamic Island shows (a batch while one runs)
     }
 
     var title: String
@@ -28,7 +30,11 @@ struct Job: Codable, Hashable, Identifiable {
     var startedAt: Double
     var endedAt: Double?
     var message: String
+    var short: String? = nil     // label for small spaces, made by the relay ("F1-TB-4Hz")
+    var colour: Int? = nil       // index into Palette.tasks; each current job has its own
 
+    var label: String { (short?.isEmpty == false ? short : nil) ?? title }
+    var tint: Color { Palette.task(colour) }
     var isActive: Bool { state == "running" || state == "quiet" }
     var eta: Date? { etaAt.map { Date(timeIntervalSince1970: $0) } }
     var started: Date { Date(timeIntervalSince1970: startedAt) }
@@ -72,9 +78,9 @@ extension ComputationAttributes.ContentState {
         return parts.joined(separator: " · ")
     }
 
-    /// The job the Dynamic Island shows: the active one closest to finishing, else the first.
-    var lead: Job? {
-        let active = jobs.filter(\.isActive)
-        return active.min { ($0.etaAt ?? .infinity) < ($1.etaAt ?? .infinity) } ?? jobs.first
+    /// The job the Dynamic Island shows: the relay's pick, else a running batch, else the first.
+    var leadJob: Job? {
+        if let lead, jobs.indices.contains(lead) { return jobs[lead] }
+        return jobs.first { $0.isActive && $0.segments > 0 } ?? jobs.first(where: \.isActive) ?? jobs.first
     }
 }

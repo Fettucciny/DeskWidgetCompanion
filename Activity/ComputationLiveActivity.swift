@@ -10,7 +10,8 @@ struct DeskWidgetActivityBundle: WidgetBundle {
 }
 
 /// The Live Activity: the Lock Screen banner and the Dynamic Island. The relay starts, updates and
-/// ends it by push (docs/PROTOCOL.md); nothing here asks the network.
+/// ends it by push (docs/PROTOCOL.md); nothing here asks the network. iOS animates only between
+/// pushes: rings and dots change, numbers roll, and the island's job slides to the next.
 struct ComputationLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: ComputationAttributes.self) { context in
@@ -19,32 +20,35 @@ struct ComputationLiveActivity: Widget {
                 .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
             let state = context.state
-            let lead = state.lead
+            let lead = state.leadJob
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     Label("Computation", systemImage: "cpu")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Palette.accent)
+                        .padding(.leading, 6)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    Text(state.summary).font(.caption).foregroundStyle(.secondary)
+                    Text(state.summary).font(.caption).foregroundStyle(.secondary).padding(.trailing, 6)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(spacing: 8) {
-                        ForEach(state.jobs.prefix(2)) { job in
-                            JobLine(job: job, compact: true)
-                        }
-                    }
-                    .padding(.top, 4)
+                    JobStrip(jobs: state.jobs, width: 320)
+                        .padding(.top, 6)
                 }
             } compactLeading: {
-                Image(systemName: "cpu").foregroundStyle(Palette.colour(lead?.state ?? "running"))
+                IslandRing(job: lead, lineWidth: 3.5)
+                    .frame(width: 22, height: 22)
+                    .id(lead?.id)
+                    .transition(.opacity)
             } compactTrailing: {
-                CompactFigure(job: lead)
+                IslandLabel(job: lead)
+                    .id(lead?.id)
+                    .transition(.push(from: .bottom))
             } minimal: {
-                MinimalRing(job: lead)
+                IslandRing(job: lead, lineWidth: 3.5)
+                    .frame(width: 24, height: 24)
             }
-            .keylineTint(Palette.accent)
+            .keylineTint(lead?.ink ?? Palette.accent)
         }
     }
 }
@@ -54,11 +58,8 @@ struct LockScreenView: View {
     let stale: Bool
 
     var body: some View {
-        // iOS gives a Lock Screen activity at most ~160 pt; taller content is centred and clipped.
-        // So: a header and at most two compact rows (title line + bar).
-        let shown = Array(state.jobs.prefix(2))
-        let more = max(0, state.running + (state.jobs.count - state.jobs.filter(\.isActive).count) - shown.count)
-        VStack(alignment: .leading, spacing: 8) {
+        // iOS gives a Lock Screen activity at most ~160 pt: one header and one row of blocks and gauges.
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Image(systemName: "cpu").foregroundStyle(Palette.accent)
                 Text("Computation").font(.caption.weight(.semibold))
@@ -67,13 +68,10 @@ struct LockScreenView: View {
                     .font(.caption)
                     .foregroundStyle(stale ? Palette.warn : .secondary)
             }
-            ForEach(shown) { job in
-                JobLine(job: job, compact: true)
-            }
             if state.jobs.isEmpty {
                 Text("Nothing running").font(.caption).foregroundStyle(.secondary)
-            } else if more > 0 {
-                Text("+\(more) more").font(.caption2).foregroundStyle(.secondary)
+            } else {
+                JobStrip(jobs: state.jobs)
             }
         }
         .foregroundStyle(.white)
@@ -82,40 +80,51 @@ struct LockScreenView: View {
     }
 }
 
-/// Compact trailing: time left if known, else the figure.
-struct CompactFigure: View {
+/// The island's gauge: a batch's ring cut into one arc per run; a single job's smooth ring
+/// (single jobs lead only while no batch runs: the relay picks `lead`).
+struct IslandRing: View {
     let job: Job?
+    var lineWidth: CGFloat
 
     var body: some View {
-        if let job, job.isActive, let eta = job.eta, eta > Date() {
-            Text(timerInterval: Date()...eta, countsDown: true)
-                .monospacedDigit()
-                .font(.caption2)
-                .frame(maxWidth: 52)
+        if let job {
+            if job.segments > 0 {
+                SegmentRing(segments: job.segments, done: job.doneRuns, colour: job.ink, lineWidth: lineWidth)
+            } else {
+                RingGauge(fraction: job.ringFraction, colour: job.ink, lineWidth: lineWidth)
+            }
         } else {
-            Text(job?.figure ?? "")
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(Palette.colour(job?.state ?? "running"))
+            Image(systemName: "cpu").foregroundStyle(Palette.accent)
         }
     }
 }
 
-struct MinimalRing: View {
+/// The island's text: the short title in the job's colour, then "5/8" or "42%".
+struct IslandLabel: View {
     let job: Job?
 
     var body: some View {
-        let colour = Palette.colour(job?.state ?? "running")
-        let fraction = job.flatMap { j -> Double? in
-            if j.state == "done" { return 1 }
-            if j.segments > 0 { return (j.current ?? 0) / Double(j.segments) }
-            return j.fraction
-        } ?? 0
-        ZStack {
-            Circle().stroke(Palette.track, lineWidth: 3)
-            Circle().trim(from: 0, to: fraction)
-                .stroke(colour, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                .rotationEffect(.degrees(-90))
+        if let job {
+            HStack(spacing: 4) {
+                Text(job.label).foregroundStyle(job.ink).lineLimit(1)
+                Text(figure(job))
+                    .monospacedDigit()
+                    .contentTransition(.numericText(value: job.ringFraction))
+            }
+            .font(.caption.weight(.semibold))
+            .frame(maxWidth: 120, alignment: .trailing)
         }
-        .padding(2)
+    }
+
+    private func figure(_ job: Job) -> String {
+        switch job.state {
+        case "done": return "✓"
+        case "failed": return "!"
+        case "lost": return "!"
+        default:
+            if job.segments > 0 { return "\(job.doneRuns)/\(job.segments)" }
+            if let fraction = job.fraction { return "\(Int((fraction * 100).rounded()))%" }
+            return ""
+        }
     }
 }
