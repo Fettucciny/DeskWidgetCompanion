@@ -31,9 +31,9 @@ First deploy:
 1. Put an APNs key (`.p8`, Apple Developer → Keys, "Apple Push Notifications service") in
    `/mnt/user/appdata/deskwidget-relay/secrets/apns.p8` on the server
    (`chown 99:100`, `chmod 400`). A team-scoped key works for every app of the team.
-2. Run `deploy.sh`. The relay makes its widget key in `/mnt/user/appdata/deskwidget-relay/data/widget_key`.
+2. Write `root@<server>` into `server/deploy/host` (gitignored), then run `deploy.sh`. The relay makes its widget key in `/mnt/user/appdata/deskwidget-relay/data/widget_key`.
 3. In the Cloudflare dashboard, add a public hostname for the tunnel pointing at
-   `http://192.168.50.10:8485`.
+   `http://<server>:8485`.
 4. In DeskWidget's `config.json`, set `phone.url` to that hostname (see DeskWidget's README).
 
 ## The app

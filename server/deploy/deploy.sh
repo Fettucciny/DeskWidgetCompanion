@@ -9,7 +9,8 @@
 # - Public through the Cloudflare tunnel: add a public hostname for http://<server>:$PORT.
 set -euo pipefail
 
-HOST=${RELAY_HOST:-root@192.168.50.10}
+HOST=${RELAY_HOST:-$(cat "$(dirname "$0")/host" 2>/dev/null)}   # e.g. root@192.168.1.10; server/deploy/host is gitignored
+[ -n "$HOST" ] || { echo "Set RELAY_HOST or write user@server into server/deploy/host"; exit 2; }
 APPDATA=/mnt/user/appdata/deskwidget-relay
 NAME=deskwidget-relay
 PORT=${RELAY_PORT:-8485}

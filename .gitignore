@@ -9,3 +9,4 @@ server/data/
 build/
 DerivedData/
 .DS_Store
+server/deploy/host
