@@ -67,6 +67,12 @@ final class Relay {
         _ = try await authorised("PUT", "v1/device", body: body)
     }
 
+    /// Ask a job that can pause to wait (`pause`) or to go on. The relay hands it to DeskWidget, which
+    /// passes it to the job; the job stops at its next report.
+    func pause(_ jobID: String, _ pause: Bool) async throws {
+        _ = try await authorised("POST", "v1/jobs/pause", body: ["id": jobID, "pause": pause])
+    }
+
     func unpair() async {
         _ = try? await authorised("DELETE", "v1/device", body: nil)
         forget()

@@ -40,7 +40,12 @@ width or the camera's position.
   and gauges that fits, about four on a flat iPhone and more on the inner screen. The relay sends up to 8 jobs
   for that (`SHOWN`); the payload stays under APNs' 4 KB (tested in `test_state_size_and_order`).
 - The height limit (about 160 pt) is the same on every screen: one header and one row.
-- The Dynamic Island is on the outer screen and flat iPhones only; nothing changes there.
+- **The narrow island.** On the Duo the Dynamic Island sits in the side bar, and iOS shows only the compact
+  leading view, inside a 28-pt circle (`isDynamicIslandLimitedInWidth`, iOS 27; Apple's page names the iPhone
+  Duo, iPhones in landscape and two activities on an iPhone 18 Pro). There the activity is one `IslandToken`: the
+  lead job's ring in its colour (cut into runs for a batch) with its figure inside (runs done, or the percent), and
+  the trailing view is empty, which the system hides. The minimal view is the same token. Where the island is
+  wide, the compact view stays ring + short title + figure. No text in the narrow view: it would be truncated.
 
 ## Checking
 

@@ -11,6 +11,7 @@ struct ComputationAttributes: ActivityAttributes {
         var queued: Int
         var updatedAt: Double
         var lead: Int? = nil     // index in `jobs` the Dynamic Island shows (a batch while one runs)
+        var paused: Int? = nil   // jobs waiting at the user's request (not counted in `running`)
     }
 
     var title: String
@@ -35,7 +36,14 @@ struct Job: Codable, Hashable, Identifiable {
 
     var label: String { (short?.isEmpty == false ? short : nil) ?? title }
     var tint: Color { Palette.task(colour) }
-    var isActive: Bool { state == "running" || state == "quiet" }
+    var pausable: Bool? = nil    // it can pause: the app offers Pause / Continue
+    var pauseAsked: Bool? = nil  // Pause was asked; it stops at its next report ("pausing…")
+
+    /// Running, quiet or paused: not finished, not waiting its turn.
+    var isActive: Bool { state == "running" || state == "quiet" || state == "paused" }
+    var isPaused: Bool { state == "paused" }
+    var isPausing: Bool { pauseAsked == true && !isPaused }
+    var canPause: Bool { pausable == true && isActive }
     var eta: Date? { etaAt.map { Date(timeIntervalSince1970: $0) } }
     var started: Date { Date(timeIntervalSince1970: startedAt) }
     var ended: Date? { endedAt.map { Date(timeIntervalSince1970: $0) } }
@@ -73,6 +81,7 @@ extension ComputationAttributes.ContentState {
     var summary: String {
         var parts: [String] = []
         if running > 0 { parts.append("\(running) running") }
+        if let paused, paused > 0 { parts.append("\(paused) paused") }
         if queued > 0 { parts.append("\(queued) queued") }
         if parts.isEmpty { parts.append(jobs.isEmpty ? "idle" : "finished") }
         return parts.joined(separator: " · ")

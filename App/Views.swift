@@ -9,6 +9,7 @@ final class AppModel: ObservableObject {
     @Published var loading = false
     @Published var hasActivity = false
     @Published var tab = AppTab.jobs   // here, so a fold or unfold keeps it
+    @Published var asking: Set<String> = []   // jobs whose Pause / Continue is on its way
 
     init() {
         NotificationCenter.default.addObserver(forName: Relay.unpairedNotice, object: nil, queue: .main) { [weak self] _ in
@@ -37,6 +38,21 @@ final class AppModel: ObservableObject {
         await Tokens.shared.enableNotifications()
         await Tokens.shared.sendAll()
         await refresh()
+    }
+
+    /// Pause or continue a job: the relay passes it to DeskWidget, and the list shows "pausing…" once
+    /// DeskWidget has it (about a second), "paused" once the job stopped at its next report.
+    func setPaused(_ job: Job, _ pause: Bool) async {
+        asking.insert(job.id)
+        defer { asking.remove(job.id) }
+        do {
+            try await Relay.shared.pause(job.id, pause)
+            error = nil
+            try? await Task.sleep(for: .seconds(1.5))
+            await refresh()
+        } catch {
+            self.error = "Couldn't \(pause ? "pause" : "continue") it: \(error.localizedDescription)"
+        }
     }
 
     func showActivity() {
@@ -169,7 +185,22 @@ struct JobsView: View {
                         Text("Nothing is running.").foregroundStyle(.secondary)
                     }
                     ForEach(jobs) { job in
-                        JobLine(job: job).padding(.vertical, 4)
+                        HStack(spacing: 8) {
+                            JobLine(job: job)
+                            if job.canPause { PauseButton(job: job, model: model) }
+                        }
+                        .padding(.vertical, 4)
+                        .swipeActions(edge: .trailing) {
+                            if job.canPause {
+                                Button {
+                                    Task { await model.setPaused(job, !job.wantsPaused) }
+                                } label: {
+                                    job.wantsPaused ? Label("Continue", systemImage: "play.fill")
+                                                    : Label("Pause", systemImage: "pause.fill")
+                                }
+                                .tint(job.wantsPaused ? Palette.ok : Palette.warn)
+                            }
+                        }
                     }
                 } header: {
                     Text(response.state.summary)
@@ -211,6 +242,39 @@ struct JobsView: View {
         if rank(a) == 2 { return (a.endedAt ?? 0) > (b.endedAt ?? 0) }
         return a.startedAt < b.startedAt
     }
+}
+
+/// Pause / Continue on a job that can pause: part of the row (not a menu item), 44 pt to tap.
+struct PauseButton: View {
+    let job: Job
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        Button {
+            Task { await model.setPaused(job, !job.wantsPaused) }
+        } label: {
+            ZStack {
+                if model.asking.contains(job.id) {
+                    ProgressView()
+                } else {
+                    Image(systemName: job.wantsPaused ? "play.circle.fill" : "pause.circle.fill")
+                        .font(.system(size: 28))
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(job.wantsPaused ? Palette.ok : .white)
+                }
+            }
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .disabled(model.asking.contains(job.id))
+        .accessibilityLabel(job.wantsPaused ? "Continue \(job.title)" : "Pause \(job.title)")
+    }
+}
+
+extension Job {
+    /// Paused, or asked to: the button offers Continue.
+    var wantsPaused: Bool { isPaused || pauseAsked == true }
 }
 
 struct SettingsView: View {

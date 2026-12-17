@@ -21,7 +21,7 @@ from .apns import Push
 
 log = logging.getLogger("relay")
 
-ACTIVE = ("running", "quiet")
+ACTIVE = ("running", "quiet", "paused")   # paused: waiting at the user's request; the activity stays
 ENDED = ("done", "failed", "lost")
 STATES = ACTIVE + ENDED + ("queued",)
 SHOWN = 8                      # jobs in the Live Activity (the app shows what fits)
@@ -97,6 +97,8 @@ def job_view(job: dict, now: float, colour: int | None = None) -> dict:
         "message": _text(job.get("message"), MESSAGE_MAX),
         "short": short_title(job.get("title")),
         "colour": colour,
+        "pausable": bool(job.get("pausable")),
+        "pauseAsked": bool(job.get("pause_asked") or job.get("pauseAsked")),
     }
 
 
@@ -111,9 +113,13 @@ def content_state(jobs: list[dict], now: float, colours: dict[str, int] | None =
     singles = sorted((v for v in views if v["state"] in ACTIVE and not v["batch"]), key=by_start)
     ended = sorted((v for v in views if v["state"] in ENDED), key=lambda v: -(v["endedAt"] or 0))
     shown = (batches[:BATCHES_SHOWN] + singles + batches[BATCHES_SHOWN:] + ended)[:SHOWN]
-    pool = [i for i, v in enumerate(shown) if v["state"] in ACTIVE and v["batch"]] or            [i for i, v in enumerate(shown) if v["state"] in ACTIVE]
+    pool = [i for i, v in enumerate(shown) if v["state"] in ACTIVE and v["batch"] and v["state"] != "paused"] or \
+           [i for i, v in enumerate(shown) if v["state"] in ACTIVE and v["state"] != "paused"] or \
+           [i for i, v in enumerate(shown) if v["state"] in ACTIVE and v["batch"]] or \
+           [i for i, v in enumerate(shown) if v["state"] in ACTIVE]
     lead = pool[int(now // LEAD_TURN_S) % len(pool)] if pool else (0 if shown else None)
-    return {"jobs": shown, "running": len(batches) + len(singles), "lead": lead,
+    paused = sum(v["state"] == "paused" for v in batches + singles)
+    return {"jobs": shown, "running": len(batches) + len(singles) - paused, "paused": paused, "lead": lead,
             "queued": sum(v["state"] == "queued" for v in views), "updatedAt": round(now)}
 
 
@@ -137,7 +143,7 @@ def _signature(state: dict) -> str:
 
 def _states(state: dict) -> str:
     """Which jobs are in which state: a change here is sent at once."""
-    return json.dumps([[j["id"], j["state"]] for j in state["jobs"]] + [state["running"], state["queued"]])
+    return json.dumps([[j["id"], j["state"], j.get("pauseAsked")] for j in state["jobs"]] + [state["running"], state["queued"]])
 
 
 class Relay:
@@ -151,6 +157,8 @@ class Relay:
         self.jobs: list[dict] = []
         self.jobs_at = 0.0
         self.colours: dict[str, int] = {}
+        self.commands: dict[str, bool] = {}   # job key -> pause (True) or go on (False), for the widget
+        self.commands_ready = threading.Condition(self.lock)
         self.pair: dict | None = None
         self.ip_tries: dict[str, list[float]] = {}
         self.devices: dict[str, dict] = {}
@@ -188,6 +196,29 @@ class Relay:
                 if hmac.compare_digest(dev["token_hash"], wanted):
                     return device_id
         return None
+
+    # ---------------------------------------------------------------- pause / continue
+    def ask_pause(self, key: str, pause: bool) -> str:
+        """A phone asks a job to wait or go on. 'ok', or why not ('unknown', 'not pausable')."""
+        with self.lock:
+            job = next((j for j in self.jobs if str(j.get("key") or j.get("id")) == key), None)
+            if job is None or job.get("state") not in ACTIVE:
+                return "unknown"
+            if not job.get("pausable"):
+                return "not pausable"
+            self.commands[key] = bool(pause)   # a newer request for the same job replaces the older
+            self.commands_ready.notify_all()
+            log.info("a phone asked a job to %s", "pause" if pause else "go on")
+            return "ok"
+
+    def take_commands(self, wait: float) -> list[dict]:
+        """The widget's long poll: the waiting requests, or [] after `wait` seconds."""
+        with self.lock:
+            if not self.commands and wait > 0:
+                self.commands_ready.wait(wait)
+            out = [{"id": k, "pause": v} for k, v in self.commands.items()]
+            self.commands.clear()
+            return out
 
     # ---------------------------------------------------------------- pairing
     def new_pair_code(self) -> dict:

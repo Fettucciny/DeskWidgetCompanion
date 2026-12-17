@@ -46,6 +46,8 @@ PUT /v1/device        any subset of:
 
 GET /v1/jobs          → 200 {"state": <ContentState>, "jobs": [<all jobs, same shape>], "at": <epoch>}
 DELETE /v1/device     → 200 (unpair this phone)
+POST /v1/jobs/pause   {"id": "<job id>", "pause": true | false}
+                      → 202 (passed to DeskWidget), 404 (no such running job), 409 (it can't pause)
 401 on any call = the token is no longer valid: show pairing again.
 ```
 
@@ -56,7 +58,8 @@ struct ComputationAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
         var jobs: [Job]          // at most 8: running batches (at most 2, oldest first), running jobs
                                  // (oldest first), then the newest finished; the app shows what fits
-        var running: Int         // jobs running now (more than `jobs` may show)
+        var running: Int         // jobs running now (more than `jobs` may show); paused ones not counted
+        var paused: Int?         // jobs paused at the user's request
         var queued: Int          // jobs waiting their turn
         var updatedAt: Double    // epoch
         var lead: Int?           // index in `jobs` the Dynamic Island shows: a running batch while any
@@ -69,7 +72,7 @@ struct Job: Codable, Hashable {
     var id: String
     var title: String            // at most 48 characters
     var host: String             // "" = the desktop PC, else e.g. "tower"
-    var state: String            // running | quiet | queued | done | failed | lost
+    var state: String            // running | quiet | paused | queued | done | failed | lost
     var fraction: Double?        // 0...1; nil = unknown (show an indeterminate bar)
     var current: Double?
     var total: Double?
@@ -81,6 +84,8 @@ struct Job: Codable, Hashable {
     var message: String          // at most 80 characters
     var short: String?           // label for small spaces, made by the relay ("F1-TB-4Hz", "F1 study")
     var colour: Int?             // 0...5, the job's colour; no two current jobs share one, a job keeps its own
+    var pausable: Bool?          // the job can pause: the app offers Pause / Continue
+    var pauseAsked: Bool?        // Pause was asked; until the job reports "paused" it shows "pausing…"
 }
 ```
 
@@ -114,14 +119,23 @@ sends new ones when it next runs.
 
 ```
 POST /v1/widget/jobs   {"jobs": [<Job as DeskWidget's computation.Job: key, title, state, fraction, current,
-                                  total, unit, message, started, updated, ended, host, eta, at, batch>],
+                                  total, unit, message, started, updated, ended, host, eta, at, batch,
+                                  pausable, pause_asked>],
                         "events": [{"kind": "done" | "failed" | "lost", "id": "<key>", "title": "…", "body": "…"}]}
                        → 200 {"devices": <paired phones>}
 POST /v1/widget/pair   → 200 {"code": "123456", "expires": <epoch>}
 GET  /v1/widget/devices → 200 {"devices": [{"id", "name", "paired", "push": bool, "start": bool, "activity": bool}]}
 DELETE /v1/widget/devices/<id>
+GET  /v1/widget/commands?wait=25 → 200 {"commands": [{"id": "<job key>", "pause": bool}]}
+                       (long poll: answers as soon as a phone asks, else [] after `wait` s, at most 30)
 GET  /health           → 200 {"ok": true, "version": "…"}   (no key)
 ```
+
+**Pause / Continue** (2026-12-17): DeskWidget pauses a job that says `"pausable": true` by putting a
+`.pause` file next to its report; the job waits at its next report and says `"state": "paused"`. A phone
+asks through `POST /v1/jobs/pause`; the relay keeps the newest request per job and hands it to the widget's
+long poll, which makes the same call as the Computation window's Pause button. The widget ignores requests
+for jobs that didn't say they can pause. A paused job keeps the Live Activity open.
 
 The widget posts at once when a job's state changes, otherwise at most every 30 seconds while a
 job runs. The relay keeps the last list in memory only.

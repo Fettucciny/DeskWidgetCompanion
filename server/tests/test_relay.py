@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -209,6 +210,27 @@ def test_batches_pinned_first_and_lead(env):
     assert leads == {0, 1}  # then the single jobs
 
 
+def test_paused_job_keeps_the_activity(env):
+    relay, clock, sent = env
+    device, _ = paired(relay)
+    relay.post_jobs([job(pausable=True)], [])
+    assert [p.payload["aps"]["event"] for p in sent()] == ["start"]
+    relay.update_device(device, {"activity": {"id": "A1", "token": "t" * 64}})
+    sent()
+    clock.t += 5
+    relay.post_jobs([job(pausable=True, pause_asked=True)], [])   # "pausing…" goes out at once
+    pushes = sent()
+    assert len(pushes) == 1 and pushes[0].payload["aps"]["event"] == "update"
+    assert pushes[0].payload["aps"]["content-state"]["jobs"][0]["pauseAsked"] is True
+    clock.t += 5
+    relay.post_jobs([job(state="paused", pausable=True, pause_asked=True, eta=None)], [])
+    state = relay.snapshot()["state"]
+    assert state["running"] == 0 and state["paused"] == 1 and state["lead"] == 0
+    assert all(p.payload["aps"]["event"] == "update" for p in sent())   # not ended
+    assert relay.ask_pause("a.json", False) == "ok"
+    assert relay.take_commands(0) == [{"id": "a.json", "pause": False}]
+
+
 def test_colours_stay_and_differ(env):
     relay, clock, _ = env
     relay.post_jobs([job("a.json"), job("b.json")], [])
@@ -251,6 +273,21 @@ def test_http_round_trip(tmp_path):
         sender.drain()
         assert [p.slot for p in apns.sent] == ["start_token"]
         assert call("GET", "/v1/widget/devices", token=relay.widget_key)[1]["devices"][0]["start"] is True
+        # Pause / Continue: the phone asks, the widget's long poll gets it
+        assert call("POST", "/v1/jobs/pause", {"id": "a.json", "pause": True}, token)[0] == 409   # not pausable
+        call("POST", "/v1/widget/jobs", {"jobs": [job(pausable=True)], "events": []}, relay.widget_key)
+        assert call("POST", "/v1/jobs/pause", {"id": "nope", "pause": True}, token)[0] == 404
+        assert call("POST", "/v1/jobs/pause", {"id": "a.json", "pause": True})[0] == 401
+        got = []
+        poll = threading.Thread(target=lambda: got.append(
+            call("GET", "/v1/widget/commands?wait=5", token=relay.widget_key)))
+        poll.start()
+        time.sleep(0.2)
+        assert call("POST", "/v1/jobs/pause", {"id": "a.json", "pause": True}, token)[0] == 202
+        poll.join(3)
+        assert got == [(200, {"commands": [{"id": "a.json", "pause": True}]})]
+        assert call("GET", "/v1/widget/commands", token=relay.widget_key) == (200, {"commands": []})
+        assert call("GET", "/v1/widget/commands")[0] == 401
         assert call("DELETE", "/v1/device", token=token)[0] == 200
         assert call("GET", "/v1/jobs", token=token)[0] == 401
     finally:

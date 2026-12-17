@@ -36,7 +36,10 @@ enum Palette {
 
 extension Job {
     /// The colour its gauge or dots are drawn in: its own, red when it failed or stopped.
-    var ink: Color { state == "failed" || state == "lost" ? Palette.err : tint }
+    var ink: Color {
+        if state == "failed" || state == "lost" { return Palette.err }
+        return isPaused ? tint.opacity(0.45) : tint
+    }
 
     /// 0...1 for a ring: finished runs of a batch, else the fraction.
     var ringFraction: Double {
@@ -47,7 +50,10 @@ extension Job {
 
     var doneRuns: Int { state == "done" ? segments : min(segments, Int(current ?? 0)) }
 
-    var hasEta: Bool { isActive && (eta.map { $0 > Date() } ?? false) }
+    var hasEta: Bool { isActive && !isPaused && (eta.map { $0 > Date() } ?? false) }
+
+    /// "paused", "pausing…" or nil.
+    var pauseWord: String? { isPaused ? "paused" : (isPausing ? "pausing…" : nil) }
 }
 
 /// Time left until the ETA, counting down by itself between pushes ("38:12").
@@ -154,7 +160,7 @@ struct BatchBlock: View {
                 Text(job.state == "done" ? "done" : "\(job.doneRuns)/\(job.segments)")
                     .contentTransition(.numericText(value: Double(job.doneRuns)))
                 Spacer(minLength: 0)
-                EtaText(job: job)
+                if let word = job.pauseWord { Text(word) } else { EtaText(job: job) }
             }
             .font(.caption2.monospacedDigit())
             .foregroundStyle(.secondary)
@@ -180,7 +186,9 @@ struct JobGauge: View {
             .frame(width: 48, height: 48)
             Text(job.label).font(.caption2.weight(.semibold)).foregroundStyle(job.ink).lineLimit(1)
             Group {
-                if job.hasEta {
+                if let word = job.pauseWord {
+                    Text(word)
+                } else if job.hasEta {
                     EtaText(job: job)
                 } else {
                     Text(caption)
@@ -197,6 +205,7 @@ struct JobGauge: View {
         switch job.state {
         case "done": Image(systemName: "checkmark")
         case "failed", "lost": Image(systemName: "exclamationmark")
+        case "paused": Image(systemName: "pause.fill")
         default:
             if let fraction = job.fraction {
                 Text("\(Int((fraction * 100).rounded()))%")
@@ -213,6 +222,7 @@ struct JobGauge: View {
         case "failed": return "failed"
         case "lost": return "stopped"
         case "quiet": return "no news"
+        case "paused": return "paused"
         default: return job.host.isEmpty ? "" : job.host
         }
     }
@@ -276,7 +286,11 @@ struct JobLine: View {
     }
 
     @ViewBuilder private var detail: some View {
-        if let eta = job.eta, job.hasEta {
+        if job.isPaused {
+            Text("paused · Continue goes on from here")
+        } else if job.isPausing {
+            Text("pausing… it stops at its next report")
+        } else if let eta = job.eta, job.hasEta {
             HStack(spacing: 3) {
                 Text(timerInterval: Date()...eta, countsDown: true).monospacedDigit()
                 Text("left · done at")

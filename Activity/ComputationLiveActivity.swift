@@ -36,17 +36,16 @@ struct ComputationLiveActivity: Widget {
                         .padding(.top, 6)
                 }
             } compactLeading: {
-                IslandRing(job: lead, lineWidth: 3.5)
-                    .frame(width: 22, height: 22)
+                CompactLeading(job: lead)
                     .id(lead?.id)
                     .transition(.opacity)
             } compactTrailing: {
-                IslandLabel(job: lead)
+                CompactTrailing(job: lead)
                     .id(lead?.id)
                     .transition(.push(from: .bottom))
             } minimal: {
-                IslandRing(job: lead, lineWidth: 3.5)
-                    .frame(width: 24, height: 24)
+                IslandToken(job: lead)
+                    .frame(width: 26, height: 26)
             }
             .keylineTint(lead?.ink ?? Palette.accent)
         }
@@ -77,6 +76,87 @@ struct LockScreenView: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
+    }
+}
+
+// ------------------------------------------------------------------ narrow island
+// Where the island is narrow (the iPhone Duo's side bar, an iPhone in landscape, two activities on an iPhone 18 Pro),
+// iOS shows only the compact leading view, inside a 28-pt circle (isDynamicIslandLimitedInWidth, iOS 27). There the
+// whole activity is one token: the lead job's ring in its colour with its figure inside, and the trailing view is
+// left empty, which the system hides.
+
+struct CompactLeading: View {
+    let job: Job?
+
+    var body: some View {
+        if #available(iOS 27.0, *) {
+            LimitedAware(job: job, leading: true)
+        } else {
+            IslandRing(job: job, lineWidth: 3.5).frame(width: 22, height: 22)
+        }
+    }
+}
+
+struct CompactTrailing: View {
+    let job: Job?
+
+    var body: some View {
+        if #available(iOS 27.0, *) {
+            LimitedAware(job: job, leading: false)
+        } else {
+            IslandLabel(job: job)
+        }
+    }
+}
+
+@available(iOS 27.0, *)
+private struct LimitedAware: View {
+    let job: Job?
+    let leading: Bool
+    @Environment(\.isDynamicIslandLimitedInWidth) private var limited
+
+    var body: some View {
+        if limited {
+            if leading { IslandToken(job: job).frame(width: 26, height: 26) } else { EmptyView() }
+        } else if leading {
+            IslandRing(job: job, lineWidth: 3.5).frame(width: 22, height: 22)
+        } else {
+            IslandLabel(job: job)
+        }
+    }
+}
+
+/// The lead job as one small token: its ring (cut into runs for a batch) with the figure inside: runs done for a
+/// batch ("5"), the percent for a job ("42"), a check when done, "!" when it failed.
+struct IslandToken: View {
+    let job: Job?
+
+    var body: some View {
+        ZStack {
+            IslandRing(job: job, lineWidth: 3)
+            if let job { centre(job).foregroundStyle(.white) }
+        }
+    }
+
+    @ViewBuilder private func centre(_ job: Job) -> some View {
+        switch job.state {
+        case "done": Image(systemName: "checkmark").font(.system(size: 9, weight: .heavy))
+        case "failed", "lost": Text("!").font(.system(size: 11, weight: .heavy, design: .rounded))
+        case "paused": Image(systemName: "pause.fill").font(.system(size: 9, weight: .heavy))
+        default:
+            if job.segments > 0 {
+                number(job.doneRuns, value: Double(job.doneRuns))
+            } else if let fraction = job.fraction {
+                number(min(99, Int((fraction * 100).rounded(.down))), value: fraction)
+            }
+        }
+    }
+
+    private func number(_ n: Int, value: Double) -> some View {
+        Text("\(n)")
+            .font(.system(size: n >= 10 ? 9.5 : 11, weight: .bold, design: .rounded).monospacedDigit())
+            .minimumScaleFactor(0.7)
+            .contentTransition(.numericText(value: value))
     }
 }
 
@@ -121,6 +201,7 @@ struct IslandLabel: View {
         case "done": return "✓"
         case "failed": return "!"
         case "lost": return "!"
+        case "paused": return "paused"
         default:
             if job.segments > 0 { return "\(job.doneRuns)/\(job.segments)" }
             if let fraction = job.fraction { return "\(Int((fraction * 100).rounded()))%" }

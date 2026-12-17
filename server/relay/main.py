@@ -23,6 +23,7 @@ from .live import Relay
 
 log = logging.getLogger("relay")
 BODY_MAX = 256 * 1024
+COMMAND_WAIT_MAX = 30    # seconds the widget's long poll for Pause / Continue may hold
 TICK_S = 30
 
 
@@ -87,6 +88,12 @@ def handler_for(relay: Relay, version: str, behind_cloudflare: bool):
                 if not relay.widget_ok(self._bearer()):
                     return self._send(401, {"error": "bad key"})
                 return self._send(200, {"devices": relay.device_list()})
+            if path == "/v1/widget/commands":   # long poll: Pause / Continue from the phones
+                if not relay.widget_ok(self._bearer()):
+                    return self._send(401, {"error": "bad key"})
+                match = re.search(r"[?&]wait=(\d+)", self.path)
+                wait = min(COMMAND_WAIT_MAX, int(match.group(1))) if match else 0
+                return self._send(200, {"commands": relay.take_commands(wait)})
             self._send(404, {"error": "not found"})
 
         def do_POST(self) -> None:
@@ -98,6 +105,13 @@ def handler_for(relay: Relay, version: str, behind_cloudflare: bool):
                 token = relay.redeem(str(body.get("code", "")), str(body.get("device_id", "")),
                                      str(body.get("name", "")), self._ip())
                 return self._send(200, {"token": token}) if token else self._send(403, {"error": "bad code"})
+            if path == "/v1/jobs/pause":
+                if relay.device_for(self._bearer()) is None:
+                    return self._send(401, {"error": "not paired"})
+                answer = relay.ask_pause(str(body.get("id", ""))[:120], bool(body.get("pause")))
+                if answer == "ok":
+                    return self._send(202, {"ok": True})
+                return self._send(404 if answer == "unknown" else 409, {"error": answer})
             if path.startswith("/v1/widget/"):
                 if not relay.widget_ok(self._bearer()):
                     return self._send(401, {"error": "bad key"})
