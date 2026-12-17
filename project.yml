@@ -3,7 +3,7 @@ name: DeskWidget
 options:
   bundleIdPrefix: com.fettucciny
   deploymentTarget:
-    iOS: "17.2"                         # push-to-start Live Activities
+    iOS: "18.0"                         # push-to-start Live Activities (17.2), the small family for CarPlay (18)
   createIntermediateGroups: true
 settings:
   base:

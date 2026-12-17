@@ -7,7 +7,7 @@ Island), and a **notification** arrives when one finishes or fails.
 | Part | Where | What it does |
 |---|---|---|
 | `server/` | A small container on the home server, public through a Cloudflare tunnel | Pairs phones, keeps their push tokens, sends every push through Apple (APNs) |
-| `App/`, `Activity/`, `Shared/` | The iOS app (iOS 17.2+), built by GitHub Actions, installed through TestFlight | Pairs once, hands over its tokens, shows the Live Activity and a list of jobs |
+| `App/`, `Activity/`, `Shared/` | The iOS app (iOS 18+), built by GitHub Actions, installed through TestFlight | Pairs once, hands over its tokens, shows the Live Activity and a list of jobs |
 | DeskWidget | The Windows PC | Posts its job list to the relay when it changes |
 
 How they talk: [`docs/PROTOCOL.md`](docs/PROTOCOL.md).

@@ -15,7 +15,7 @@ struct DeskWidgetActivityBundle: WidgetBundle {
 struct ComputationLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: ComputationAttributes.self) { context in
-            LockScreenView(state: context.state, stale: context.isStale)
+            ActivityContent(state: context.state, stale: context.isStale)
                 .activityBackgroundTint(Color.black.opacity(0.78))
                 .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
@@ -49,6 +49,23 @@ struct ComputationLiveActivity: Widget {
             }
             .keylineTint(lead?.ink ?? Palette.accent)
         }
+        // CarPlay (and the Apple Watch's Smart Stack) show the small family; without it they fall back to the
+        // island's compact views, one ring and one label.
+        .supplementalActivityFamilies([.small, .medium])
+    }
+}
+
+/// The Lock Screen (medium) or, in CarPlay and on the watch, the same panel made small.
+struct ActivityContent: View {
+    let state: ComputationAttributes.ContentState
+    let stale: Bool
+    @Environment(\.activityFamily) private var family
+
+    var body: some View {
+        switch family {
+        case .small: SmallPanel(state: state, stale: stale)
+        default: LockScreenView(state: state, stale: stale)
+        }
     }
 }
 
@@ -76,6 +93,79 @@ struct LockScreenView: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
+    }
+}
+
+// ------------------------------------------------------------------ CarPlay
+// The small family: CarPlay's dashboard tile (about 2.5 : 1) and the watch's Smart Stack. Not interactive, glanced
+// at while driving: the header line, then up to three rings in the jobs' colours, each with its short title under
+// it. A batch's ring is cut into its runs with "5/8" inside; a job's ring has its percent. No dot grids or ETAs:
+// too small to read at a glance.
+
+struct SmallPanel: View {
+    let state: ComputationAttributes.ContentState
+    let stale: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
+                Image(systemName: "cpu").foregroundStyle(Palette.accent)
+                Text(stale ? "no news from the PC" : state.summary)
+                    .foregroundStyle(stale ? Palette.warn : .secondary)
+                    .lineLimit(1)
+            }
+            .font(.caption2.weight(.semibold))
+            if state.jobs.isEmpty {
+                Text("Nothing running").font(.caption2).foregroundStyle(.secondary)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    ForEach(Array(stride(from: min(3, state.jobs.count), through: 1, by: -1)), id: \.self) { count in
+                        HStack(alignment: .top, spacing: 10) {
+                            ForEach(Array(state.jobs.prefix(count))) { SmallGauge(job: $0) }
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                }
+            }
+        }
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+struct SmallGauge: View {
+    let job: Job
+
+    var body: some View {
+        VStack(spacing: 2) {
+            ZStack {
+                if job.segments > 0 {
+                    SegmentRing(segments: job.segments, done: job.doneRuns, colour: job.ink, lineWidth: 4)
+                } else {
+                    RingGauge(fraction: job.ringFraction, colour: job.ink, lineWidth: 4)
+                }
+                centre.font(.system(size: 11, weight: .semibold).monospacedDigit()).minimumScaleFactor(0.7)
+            }
+            .frame(width: 40, height: 40)
+            Text(job.label).font(.caption2.weight(.semibold)).foregroundStyle(job.ink).lineLimit(1)
+        }
+        .frame(width: 58)
+    }
+
+    @ViewBuilder private var centre: some View {
+        switch job.state {
+        case "done": Image(systemName: "checkmark")
+        case "failed", "lost": Image(systemName: "exclamationmark")
+        case "paused": Image(systemName: "pause.fill")
+        default:
+            if job.segments > 0 {
+                Text("\(job.doneRuns)/\(job.segments)").contentTransition(.numericText(value: Double(job.doneRuns)))
+            } else if let fraction = job.fraction {
+                Text("\(Int((fraction * 100).rounded()))%").contentTransition(.numericText(value: fraction))
+            } else {
+                Image(systemName: "ellipsis")
+            }
+        }
     }
 }
 
