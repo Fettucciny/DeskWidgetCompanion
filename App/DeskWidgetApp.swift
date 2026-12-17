@@ -33,6 +33,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {}
 
+    /// The relay's background check while jobs run: say whether the Live Activity still shows.
+    func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any])
+        async -> UIBackgroundFetchResult {
+        guard userInfo["check"] != nil else { return .noData }
+        await Tokens.shared.sendAll()
+        return .newData
+    }
+
     /// Notifications show while the app is open too.
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification)
         async -> UNNotificationPresentationOptions {

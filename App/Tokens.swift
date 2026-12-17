@@ -24,6 +24,7 @@ final class Tokens {
     private var watching = false
     private var observed: Set<String> = []
     private var retired: Set<String> = []   // older activities this app ended to keep one
+    private var ended: Set<String> = []     // ended by iOS (or the relay): their later "dismissed" is no swipe
 
     private var pushToken: String? {
         get { defaults.string(forKey: "token.push") }
@@ -55,12 +56,26 @@ final class Tokens {
         }
     }
 
-    /// After pairing, or when the app opens: everything the relay should know.
+    /// After pairing, when the app opens, and when the relay wakes it to check (a background push): everything
+    /// the relay should know, including whether an activity still shows. iOS ends one by itself (an app update,
+    /// its own limits) without telling anyone, and APNs keeps accepting updates for it: only the app can tell.
     func sendAll() async {
         var body: [String: Any] = ["environment": Tokens.environment]
         if let pushToken { body["push_token"] = pushToken }
         if let startToken { body["start_token"] = startToken }
-        if let activity { body["activity"] = ["id": activity.id, "token": activity.token] }
+        let live = Activity<ComputationAttributes>.activities.filter {
+            !retired.contains($0.id) && ($0.activityState == .active || $0.activityState == .stale)
+        }
+        if let shown = live.last {
+            observe(shown)
+            if let data = shown.pushToken {
+                activity = (shown.id, Tokens.hex(data))
+                body["activity"] = ["id": shown.id, "token": Tokens.hex(data)]
+            }
+        } else {
+            activity = nil
+            body["activity_gone"] = true
+        }
         await send(body)
     }
 
@@ -119,10 +134,18 @@ final class Tokens {
         Task {
             for await state in activity.activityStateUpdates {
                 guard state == .dismissed || state == .ended else { continue }
-                if self.activity?.id == activity.id && !retired.contains(activity.id) {
-                    self.activity = nil
-                    // swiped away (or gone after its end): the relay waits for a new job before showing one again
-                    if state == .dismissed { await send(["activity": NSNull()]) }
+                let wasEnded = ended.contains(activity.id)
+                if state == .ended { ended.insert(activity.id) }
+                guard !retired.contains(activity.id), !(state == .dismissed && wasEnded) else { continue }
+                let tracked = self.activity?.id == activity.id
+                if tracked { self.activity = nil }
+                if state == .ended {
+                    // named by id: the relay drops it only if it is the one it updates (not one it replaced),
+                    // then starts a new one while jobs run
+                    await send(["activity_gone": activity.id])
+                } else if tracked {
+                    // swiped away: the relay waits for a new job before showing one again
+                    await send(["activity": NSNull()])
                 }
             }
         }

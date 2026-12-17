@@ -292,3 +292,30 @@ def test_http_round_trip(tmp_path):
         assert call("GET", "/v1/jobs", token=token)[0] == 401
     finally:
         server.shutdown()
+
+
+def test_activity_ended_by_ios_comes_back(env):
+    """iOS ends an activity by itself (an app update): the relay learns it from the app, woken by a background
+    push, and starts a new one at once, unlike a swipe."""
+    from relay.live import CHECK_S
+    relay, clock, sent = env
+    device, _ = paired(relay)
+    relay.post_jobs([job()], [])
+    relay.update_device(device, {"activity": {"id": "A1", "token": "t" * 64}})
+    sent()
+    clock.t += CHECK_S + 1
+    relay.tick()
+    pushes = sent()
+    checks = [p for p in pushes if p.kind == "background"]
+    assert len(checks) == 1 and checks[0].slot == "push_token" and checks[0].priority == 5
+    assert checks[0].payload["aps"] == {"content-available": 1}
+    clock.t += 30
+    relay.tick()
+    assert not [p for p in sent() if p.kind == "background"]  # once per CHECK_S
+    relay.update_device(device, {"activity_gone": "OLD"})  # an activity it no longer updates: ignored
+    assert sent() == []
+    relay.update_device(device, {"activity_gone": "A1"})
+    [start] = sent()
+    assert start.slot == "start_token" and start.payload["aps"]["event"] == "start"
+    relay.update_device(device, {"activity_gone": True})  # nothing to forget while it starts
+    assert sent() == []

@@ -28,7 +28,7 @@ class Push:
     slot: str                 # which of its tokens: push_token | start_token | activity
     token: str
     environment: str          # production | development
-    kind: str                 # alert | liveactivity
+    kind: str                 # alert | liveactivity | background
     payload: dict
     priority: int = 10
     collapse_id: str | None = None

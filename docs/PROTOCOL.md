@@ -43,6 +43,10 @@ PUT /v1/device        any subset of:
   Send each token whenever iOS hands out a new one (they change). Send "activity" for an
   activity the relay started (push-to-start) and for one the app started itself.
   {"activity": null} says the activity is gone (the user swiped it away).
+  {"activity_gone": "<Activity.id>"} says iOS ended that activity by itself (an app update, its own limits):
+  the relay forgets it if it is the one it updates and starts a new one while jobs run.
+  {"activity_gone": true} (with the other tokens, from the app opening or answering a check) says no
+  activity shows at all. APNs accepts updates for an ended activity, so only the app can tell.
 
 GET /v1/jobs          → 200 {"state": <ContentState>, "jobs": [<all jobs, same shape>], "at": <epoch>}
 DELETE /v1/device     → 200 (unpair this phone)
@@ -100,6 +104,7 @@ What the relay sends (topic `com.fettucciny.deskwidget.push-type.liveactivity`):
 | A job starts, ends or changes state | **update**, priority 10, at once |
 | Progress only | **update**, priority 5, at most once a minute; every 4 minutes even without change, so `stale-date` (now + 10 min) only passes when the PC stops reporting |
 | No job runs any more | **end** with the final state, `dismissal-date` now + 15 min |
+| Jobs run and an activity is up | every 15 minutes a **background push** (`apns-push-type: background`, priority 5, topic `com.fettucciny.deskwidget`, `{"aps": {"content-available": 1}, "check": "activity"}`) to `push_token`; the woken app answers with `PUT /v1/device` as on opening (the activity, or `activity_gone: true`) |
 | An activity has run 7.5 hours | **end** it and push-to-start a new one (iOS ends activities at 8 hours) |
 
 A job that ends also gets an ordinary **notification** to `push_token` (topic

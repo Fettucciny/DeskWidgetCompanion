@@ -36,6 +36,7 @@ STALE_S = 600                  # the activity looks stale if no update comes for
 DISMISS_S = 900                # an ended activity stays on the Lock Screen this long
 ROTATE_S = 7.5 * 3600          # iOS ends an activity at 8 h: replace it before
 START_RETRY_S = 120            # push-to-start again if the phone reported no activity by then
+CHECK_S = 900                  # while jobs run, wake the app this often to say whether its activity still shows
 PAIR_CODE_S = 600
 PAIR_FAILS_MAX = 5
 IP_TRIES_MAX, IP_WINDOW_S = 20, 600
@@ -281,7 +282,13 @@ class Relay:
             for slot in ("push_token", "start_token"):
                 if isinstance(body.get(slot), str):
                     dev[slot] = _text(body[slot], 400)
-            if "activity" in body:
+            gone = body.get("activity_gone")
+            if dev["activity"] and (gone is True or (isinstance(gone, str) and gone == dev["activity"].get("id"))):
+                # iOS ended it (an app update, its own limits): true when the app found none showing, else the
+                # ended one's id (not one this relay replaced). Not a swipe, so _plan starts a new one at once
+                dev["activity"] = None
+                dev["starting"] = None
+            elif "activity" in body:
                 act = body["activity"]
                 if act is None:  # the user swiped it away: don't bring it back for the same jobs
                     old = dev["activity"]
@@ -298,6 +305,7 @@ class Relay:
                                        "states": old.get("states", "") if same else "",
                                        "sent": old.get("sent", 0) if same else 0, "ended": False}
                     dev["starting"] = None
+                    dev["checked"] = self.clock()  # just heard from the app: the first check comes later
             self._save()
             self._plan()  # a new activity gets the current state at once
 
@@ -392,6 +400,12 @@ class Relay:
                     continue
                 if not act.get("token"):
                     continue
+                if dev["push_token"] and now - dev.get("checked", 0) >= CHECK_S:
+                    # APNs accepts updates for an activity iOS has ended: only the app can tell
+                    pushes.append(Push(device_id, "push_token", dev["push_token"], env, "background",
+                                       {"aps": {"content-available": 1}, "check": "activity"}, 5,
+                                       note="activity check"))
+                    dev["checked"] = now
                 if states != act["states"]:
                     priority, note = 10, "activity update (state)"
                 elif sig != act["sig"] and now - act["sent"] >= PROGRESS_EVERY_S:
