@@ -218,34 +218,30 @@ struct JobGauge: View {
     }
 }
 
-/// Batches pinned first, then gauges: as many as fit the width.
+/// Batches pinned first, then gauges: as many as fit the width. The width isn't fixed: a flat iPhone's Lock Screen
+/// fits about four, the iPhone Duo's inner screen more (ViewThatFits takes the longest row that fits).
 struct JobStrip: View {
     let jobs: [Job]
-    var width: CGFloat = 336
 
     var body: some View {
+        ViewThatFits(in: .horizontal) {
+            ForEach(Array(stride(from: jobs.count, through: 1, by: -1)), id: \.self) { count in
+                row(Array(jobs.prefix(count)))
+            }
+        }
+    }
+
+    private func row(_ shown: [Job]) -> some View {
         HStack(alignment: .top, spacing: 8) {
-            ForEach(fitting) { job in
+            ForEach(shown) { job in
                 if job.segments > 0 && (job.isActive || job.state == "done") {
                     BatchBlock(job: job)
                 } else {
                     JobGauge(job: job)
                 }
             }
-            Spacer(minLength: 0)
         }
-    }
-
-    private var fitting: [Job] {
-        var used: CGFloat = 0
-        var out: [Job] = []
-        for job in jobs {
-            let w = job.segments > 0 ? BatchBlock.width : JobGauge.width
-            if used + w > width { break }
-            used += w + 8
-            out.append(job)
-        }
-        return out
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

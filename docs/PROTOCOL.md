@@ -54,7 +54,7 @@ DELETE /v1/device     → 200 (unpair this phone)
 ```swift
 struct ComputationAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
-        var jobs: [Job]          // at most 5: running batches (at most 2, oldest first), running jobs
+        var jobs: [Job]          // at most 8: running batches (at most 2, oldest first), running jobs
                                  // (oldest first), then the newest finished; the app shows what fits
         var running: Int         // jobs running now (more than `jobs` may show)
         var queued: Int          // jobs waiting their turn

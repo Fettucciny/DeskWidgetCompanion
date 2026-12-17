@@ -32,7 +32,7 @@ struct ComputationLiveActivity: Widget {
                     Text(state.summary).font(.caption).foregroundStyle(.secondary).padding(.trailing, 6)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    JobStrip(jobs: state.jobs, width: 320)
+                    JobStrip(jobs: state.jobs)
                         .padding(.top, 6)
                 }
             } compactLeading: {

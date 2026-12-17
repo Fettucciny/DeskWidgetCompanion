@@ -179,12 +179,12 @@ def test_gone_tokens_are_dropped(env):
 
 def test_state_size_and_order(env):
     relay, clock, _ = env
-    jobs = [job(f"r{i}.json", started=1_799_000_000.0 + i, title="COMSOL " + "y" * 120) for i in range(6)]
+    jobs = [job(f"r{i}.json", started=1_799_000_000.0 + i, title="COMSOL " + "y" * 120, message="m" * 200) for i in range(9)]
     jobs += [job("q.json", state="queued"), job("d.json", state="done", ended=clock.t, title="x" * 200)]
     relay.post_jobs(jobs, [])
     state = relay.snapshot()["state"]
-    assert [j["id"] for j in state["jobs"]] == ["r0.json", "r1.json", "r2.json", "r3.json", "r4.json"]
-    assert state["running"] == 6 and state["queued"] == 1
+    assert [j["id"] for j in state["jobs"]] == [f"r{i}.json" for i in range(8)]
+    assert state["running"] == 9 and state["queued"] == 1
     payload = {"aps": {"event": "update", "content-state": state, "timestamp": 1, "stale-date": 1}}
     assert len(json.dumps(payload)) < 4096
 

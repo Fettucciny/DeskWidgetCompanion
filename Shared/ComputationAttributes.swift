@@ -6,7 +6,7 @@ import SwiftUI
 /// so names and shapes here must stay as they are there. Times are epoch seconds (Double).
 struct ComputationAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
-        var jobs: [Job]          // at most 5: running batches first, then running jobs, then the newest finished
+        var jobs: [Job]          // at most 8: running batches first, then running jobs, then the newest finished
         var running: Int
         var queued: Int
         var updatedAt: Double

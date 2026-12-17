@@ -8,6 +8,7 @@ final class AppModel: ObservableObject {
     @Published var error: String?
     @Published var loading = false
     @Published var hasActivity = false
+    @Published var tab = AppTab.jobs   // here, so a fold or unfold keeps it
 
     init() {
         NotificationCenter.default.addObserver(forName: Relay.unpairedNotice, object: nil, queue: .main) { [weak self] _ in
@@ -54,11 +55,11 @@ struct RootView: View {
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
-        NavigationStack {
+        Group {
             if model.paired {
-                JobsView(model: model)
+                MainTabs(model: model)
             } else {
-                PairView(model: model)
+                NavigationStack { PairView(model: model) }
             }
         }
         .task {
@@ -71,6 +72,33 @@ struct RootView: View {
                 await model.refresh()
             }
         }
+    }
+}
+
+enum AppTab: Hashable { case jobs, settings }
+
+/// The tabs: one standard TabView on every screen (docs/DESIGN-IPHONE-DUO.md). On the iPhone Duo's inner screen the
+/// system moves the tabs and every toolbar button into the bar on the right edge, below the camera; so every action
+/// is a toolbar item with a title and a symbol, and none is drawn by hand. Unfolding opens the page out a little.
+struct MainTabs: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var screen: ScreenKind?
+    @State private var unfolds = 0
+
+    var body: some View {
+        TabView(selection: $model.tab) {
+            NavigationStack { JobsView(model: model) }
+                .tabItem { Label("Jobs", systemImage: "cpu") }
+                .badge(model.response?.state.running ?? 0)
+                .tag(AppTab.jobs)
+            NavigationStack { SettingsView(model: model) }
+                .tabItem { Label("Settings", systemImage: "gearshape") }
+                .tag(AppTab.settings)
+        }
+        .minimizingTabBar()
+        .unfoldEffect(trigger: unfolds, enabled: !reduceMotion)
+        .watchUnfolds($screen, $unfolds)
     }
 }
 
@@ -131,7 +159,6 @@ struct PairView: View {
 
 struct JobsView: View {
     @ObservedObject var model: AppModel
-    @State private var confirmUnpair = false
 
     var body: some View {
         List {
@@ -149,37 +176,32 @@ struct JobsView: View {
                 } footer: {
                     Text("Updated ") + Text(Date(timeIntervalSince1970: response.at), style: .relative) + Text(" ago")
                 }
-                if response.state.running > 0 && !model.hasActivity {
-                    Section {
-                        Button("Show on the Lock Screen") { model.showActivity() }
-                    } footer: {
-                        Text("A Live Activity starts by itself when a job starts. This brings it back if it was swiped away.")
-                    }
-                }
             } else if model.loading {
                 HStack { Spacer(); ProgressView(); Spacer() }
             }
             if let error = model.error {
                 Section { Text(error).foregroundStyle(Palette.err) }
             }
-            Section {
-                if !ActivityAuthorizationInfo().areActivitiesEnabled {
-                    Text("Live Activities are off for DeskWidget: Settings → DeskWidget → Live Activities.")
-                        .foregroundStyle(Palette.warn)
-                }
-                Button("Remove this pairing", role: .destructive) { confirmUnpair = true }
-            }
         }
         .navigationTitle("Computation")
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    Task { await model.refresh() }
+                } label: {
+                    Label("Refresh", systemImage: "arrow.clockwise")
+                }
+                .disabled(model.loading)
+                Button {
+                    model.showActivity()
+                } label: {
+                    Label("Show on the Lock Screen", systemImage: "lock.iphone")
+                }
+                .disabled((model.response?.state.running ?? 0) == 0 || model.hasActivity)
+            }
+        }
         .refreshable { await model.refresh() }
         .task { await model.refresh() }
-        .confirmationDialog("Remove this pairing?", isPresented: $confirmUnpair, titleVisibility: .visible) {
-            Button("Remove", role: .destructive) {
-                Task { await Relay.shared.unpair() }
-            }
-        } message: {
-            Text("This phone stops getting the Live Activity and notifications until it's paired again.")
-        }
     }
 
     /// Running first (oldest first), then queued, then finished (newest first).
@@ -188,5 +210,43 @@ struct JobsView: View {
         if rank(a) != rank(b) { return rank(a) < rank(b) }
         if rank(a) == 2 { return (a.endedAt ?? 0) > (b.endedAt ?? 0) }
         return a.startedAt < b.startedAt
+    }
+}
+
+struct SettingsView: View {
+    @ObservedObject var model: AppModel
+    @State private var confirmUnpair = false
+
+    var body: some View {
+        List {
+            Section {
+                LabeledContent("Server", value: Relay.shared.baseURL?.host() ?? "–")
+                LabeledContent("Live Activities",
+                               value: ActivityAuthorizationInfo().areActivitiesEnabled ? "On" : "Off")
+            } footer: {
+                if !ActivityAuthorizationInfo().areActivitiesEnabled {
+                    Text("Turn them on in Settings → DeskWidget → Live Activities.")
+                } else {
+                    Text("A Live Activity starts by itself when a job starts. Show on the Lock Screen (on the Jobs tab) brings it back if it was swiped away.")
+                }
+            }
+        }
+        .navigationTitle("Settings")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button(role: .destructive) {
+                    confirmUnpair = true
+                } label: {
+                    Label("Remove this pairing", systemImage: "iphone.slash")
+                }
+            }
+        }
+        .confirmationDialog("Remove this pairing?", isPresented: $confirmUnpair, titleVisibility: .visible) {
+            Button("Remove", role: .destructive) {
+                Task { await Relay.shared.unpair() }
+            }
+        } message: {
+            Text("This phone stops getting the Live Activity and notifications until it's paired again.")
+        }
     }
 }

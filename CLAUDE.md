@@ -12,3 +12,6 @@
   port 8485, public at the Cloudflare hostname the user set up). Never print `/data/widget_key`.
 - Signing chores use HomeHub's `tools/asc.py` (App Store Connect API key in `~/.homehub/asc.json`):
   `register-app`, `make-profile <bundle id> H87A2TJ8Q2 --name "DeskWidget App Store" --file …`.
+- **The user's phone is an iPhone Duo (foldable).** Read `docs/DESIGN-IPHONE-DUO.md` before changing the app or
+  the Live Activity: standard tabs and toolbar items only (the system moves them into the inner screen's bar),
+  one view tree on every screen, the unfold effect, a Lock Screen strip that fits the width.
