@@ -40,7 +40,7 @@ struct ComputationLiveActivity: Widget {
                     .id(lead?.id)
                     .transition(.opacity)
             } compactTrailing: {
-                CompactTrailing(job: lead)
+                CompactTrailing(job: lead, second: state.secondJob)
                     .id(lead?.id)
                     .transition(.push(from: .bottom))
             } minimal: {
@@ -171,16 +171,17 @@ struct SmallGauge: View {
 
 // ------------------------------------------------------------------ narrow island
 // Where the island is narrow (the iPhone Duo's side bar, an iPhone in landscape, two activities on an iPhone 18 Pro),
-// iOS shows only the compact leading view, inside a 28-pt circle (isDynamicIslandLimitedInWidth, iOS 27). There the
-// whole activity is one token: the lead job's ring in its colour with its figure inside, and the trailing view is
-// left empty, which the system hides.
+// the compact views at a reduced width (isDynamicIslandLimitedInWidth, iOS 27). In the Duo's vertical side bar the
+// pill keeps a slot for each: leading on top, trailing under it (seen on the phone: with the trailing view empty the
+// lower half of the pill stayed blank). So the top slot is the lead job's token (its ring in its colour, the figure
+// inside), and the lower one is the next current job's token, or, with only one job, its time left ("12:34").
 
 struct CompactLeading: View {
     let job: Job?
 
     var body: some View {
         if #available(iOS 27.0, *) {
-            LimitedAware(job: job, leading: true)
+            LimitedAware(job: job, second: nil, leading: true)
         } else {
             IslandRing(job: job, lineWidth: 3.5).frame(width: 22, height: 22)
         }
@@ -189,10 +190,11 @@ struct CompactLeading: View {
 
 struct CompactTrailing: View {
     let job: Job?
+    let second: Job?
 
     var body: some View {
         if #available(iOS 27.0, *) {
-            LimitedAware(job: job, leading: false)
+            LimitedAware(job: job, second: second, leading: false)
         } else {
             IslandLabel(job: job)
         }
@@ -202,12 +204,26 @@ struct CompactTrailing: View {
 @available(iOS 27.0, *)
 private struct LimitedAware: View {
     let job: Job?
+    let second: Job?
     let leading: Bool
     @Environment(\.isDynamicIslandLimitedInWidth) private var limited
 
     var body: some View {
         if limited {
-            if leading { IslandToken(job: job).frame(width: 26, height: 26) } else { EmptyView() }
+            if leading {
+                IslandToken(job: job).frame(width: 26, height: 26)
+            } else if let second {
+                IslandToken(job: second).frame(width: 26, height: 26)
+            } else if let job, job.hasEta {
+                EtaText(job: job)
+                    .font(.system(size: 9, weight: .semibold, design: .rounded))
+                    .foregroundStyle(job.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .frame(width: 26)
+            } else {
+                EmptyView()
+            }
         } else if leading {
             IslandRing(job: job, lineWidth: 3.5).frame(width: 22, height: 22)
         } else {

@@ -43,8 +43,11 @@ width or the camera's position.
 - **The narrow island.** On the Duo the Dynamic Island sits in the side bar, and iOS shows only the compact
   leading view, inside a 28-pt circle (`isDynamicIslandLimitedInWidth`, iOS 27; Apple's page names the iPhone
   Duo, iPhones in landscape and two activities on an iPhone 18 Pro). There the activity is one `IslandToken`: the
-  lead job's ring in its colour (cut into runs for a batch) with its figure inside (runs done, or the percent), and
-  the trailing view is empty, which the system hides. The minimal view is the same token. Where the island is
+  lead job's ring in its colour (cut into runs for a batch) with its figure inside (runs done, or the percent).
+  In the side bar the pill keeps a slot for the trailing view *under* the leading one even when it is empty (seen
+  on the phone, 2026-12-17: the lower half stayed blank), so the trailing view is the next current job's token, or,
+  with one job, its time left counting down. The pill's black is the system's: no API makes it see-through
+  (`keylineTint` only colours its outline). The minimal view is the lead's token. Where the island is
   wide, the compact view stays ring + short title + figure. No text in the narrow view: it would be truncated.
 
 ## Checking

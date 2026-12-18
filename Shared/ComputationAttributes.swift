@@ -92,4 +92,10 @@ extension ComputationAttributes.ContentState {
         if let lead, jobs.indices.contains(lead) { return jobs[lead] }
         return jobs.first { $0.isActive && $0.segments > 0 } ?? jobs.first(where: \.isActive) ?? jobs.first
     }
+
+    /// The next current job after the lead, for the narrow island's second slot.
+    var secondJob: Job? {
+        let lead = leadJob
+        return jobs.first { $0.isActive && $0.id != lead?.id }
+    }
 }
