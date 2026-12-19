@@ -36,6 +36,7 @@ STALE_S = 600                  # the activity looks stale if no update comes for
 DISMISS_S = 900                # an ended activity stays on the Lock Screen this long
 ROTATE_S = 7.5 * 3600          # iOS ends an activity at 8 h: replace it before
 START_RETRY_S = 120            # push-to-start again if the phone reported no activity by then
+START_AFTER_S = 60             # start an activity only for a job that has run this long: a 4-s deploy woke the phone
 CHECK_S = 900                  # while jobs run, wake the app this often to say whether its activity still shows
 PAIR_CODE_S = 600
 PAIR_FAILS_MAX = 5
@@ -385,6 +386,8 @@ class Relay:
                 if not act or act["ended"]:
                     if set(active_keys) <= set(dev.get("dismissed") or []):
                         continue  # swiped away: wait for a new job
+                    if not any(j["state"] in ACTIVE and now - j["startedAt"] >= START_AFTER_S for j in state["jobs"]):
+                        continue  # nothing has run a minute yet: short jobs never light up the phone
                     if dev["start_token"] and (not dev["starting"] or now - dev["starting"] > START_RETRY_S):
                         first = next(j for j in state["jobs"] if j["state"] in ACTIVE) if state["running"] else None
                         aps = {"timestamp": int(now), "event": "start", "content-state": state,

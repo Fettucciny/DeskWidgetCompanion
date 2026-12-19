@@ -100,7 +100,7 @@ What the relay sends (topic `com.fettucciny.deskwidget.push-type.liveactivity`):
 
 | When | Push |
 |---|---|
-| A job starts and the phone shows no activity | **push-to-start** to `start_token`: `event: start`, `attributes-type: ComputationAttributes`, `attributes: {"title": "Computation"}`, an alert ("Computation started", the job's title, no sound) |
+| A job has run a minute (shorter jobs start none: a 4-s deploy woke the phone) and the phone shows no activity | **push-to-start** to `start_token`: `event: start`, `attributes-type: ComputationAttributes`, `attributes: {"title": "Computation"}`, an alert ("Computation started", the job's title, no sound) |
 | A job starts, ends or changes state | **update**, priority 10, at once |
 | Progress only | **update**, priority 5, at most once a minute; every 4 minutes even without change, so `stale-date` (now + 10 min) only passes when the PC stops reporting |
 | No job runs any more | **end** with the final state, `dismissal-date` now + 15 min |

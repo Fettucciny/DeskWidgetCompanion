@@ -267,7 +267,7 @@ def test_http_round_trip(tmp_path):
         status, body = call("POST", "/v1/pair", {"code": pair["code"], "device_id": "d", "name": "Phone"})
         token = body["token"]
         assert call("PUT", "/v1/device", {"start_token": "s" * 64, "environment": "production"}, token)[0] == 200
-        assert call("POST", "/v1/widget/jobs", {"jobs": [job()], "events": []}, relay.widget_key) == (200, {"devices": 1})
+        assert call("POST", "/v1/widget/jobs", {"jobs": [job(started=1.0)], "events": []}, relay.widget_key) == (200, {"devices": 1})
         status, snap = call("GET", "/v1/jobs", token=token)
         assert snap["state"]["running"] == 1
         sender.drain()
@@ -319,3 +319,20 @@ def test_activity_ended_by_ios_comes_back(env):
     assert start.slot == "start_token" and start.payload["aps"]["event"] == "start"
     relay.update_device(device, {"activity_gone": True})  # nothing to forget while it starts
     assert sent() == []
+
+
+def test_short_jobs_start_no_activity(env):
+    relay, clock, sent = env
+    paired(relay)
+    new = dict(started=clock.t - 3)
+    relay.post_jobs([job(**new)], [])
+    assert sent() == []  # a 3-second-old job: no panel yet
+    relay.post_jobs([job(state="done", ended=clock.t, **new)], [])
+    assert [p for p in sent() if p.kind == "liveactivity"] == []  # ended before a minute: never shown
+    clock.t += 100
+    relay.post_jobs([job(key="b.json", started=clock.t - 30)], [])
+    assert sent() == []
+    clock.t += 31
+    relay.post_jobs([job(key="b.json", started=clock.t - 61)], [])
+    [start] = sent()
+    assert start.payload["aps"]["event"] == "start"
