@@ -16,18 +16,20 @@ final class AppModel: ObservableObject {
             Task { @MainActor in
                 self?.paired = false
                 self?.response = nil
+                Tokens.shared.endActivities()
             }
         }
     }
 
-    func refresh() async {
+    func refresh(quietly: Bool = false) async {
         guard paired else { return }
-        loading = true
+        loading = !quietly
         defer { loading = false }
         do {
             response = try await Relay.shared.jobs()
             error = nil
         } catch {
+            if Task.isCancelled { return }   // the tab was left: no error
             self.error = error.localizedDescription
         }
         hasActivity = Tokens.shared.hasActivity
@@ -82,7 +84,10 @@ struct RootView: View {
             if model.paired { await Tokens.shared.sendAll() }
         }
         .onChange(of: phase) { _, phase in
-            guard phase == .active, model.paired else { return }
+            guard phase == .active else { return }
+            // started in the background before the first unlock, the app couldn't read its pairing yet
+            model.paired = Relay.shared.isPaired
+            guard model.paired else { return }
             Task {
                 await Tokens.shared.sendAll()
                 await model.refresh()
@@ -232,7 +237,13 @@ struct JobsView: View {
             }
         }
         .refreshable { await model.refresh() }
-        .task { await model.refresh() }
+        .task {
+            await model.refresh()
+            while !Task.isCancelled {   // while the list shows: progress, and "pausing…" turning into "paused"
+                try? await Task.sleep(for: .seconds(10))
+                await model.refresh(quietly: true)
+            }
+        }
     }
 
     /// Running first (oldest first), then queued, then finished (newest first).

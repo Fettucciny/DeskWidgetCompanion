@@ -108,6 +108,15 @@ final class Tokens {
         observe(started)
     }
 
+    /// After unpairing: nothing would update it any more.
+    func endActivities() {
+        for activity in Activity<ComputationAttributes>.activities {
+            retired.insert(activity.id)
+            Task { await activity.end(nil, dismissalPolicy: .immediate) }
+        }
+        activity = nil
+    }
+
     var hasActivity: Bool {
         Activity<ComputationAttributes>.activities.contains { $0.activityState == .active || $0.activityState == .stale }
     }

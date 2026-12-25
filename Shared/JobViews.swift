@@ -22,16 +22,6 @@ enum Palette {
         guard let index, index >= 0 else { return accent }
         return tasks[index % tasks.count]
     }
-
-    static func colour(_ state: String) -> Color {
-        switch state {
-        case "done": return ok
-        case "failed", "lost": return err
-        case "quiet": return warn
-        case "queued": return .gray
-        default: return accent
-        }
-    }
 }
 
 extension Job {
@@ -48,7 +38,7 @@ extension Job {
         return fraction ?? 0
     }
 
-    var doneRuns: Int { state == "done" ? segments : min(segments, Int(current ?? 0)) }
+    var doneRuns: Int { state == "done" ? segments : Int(min(Double(segments), max(0, current ?? 0))) }
 
     var hasEta: Bool { isActive && !isPaused && (eta.map { $0 > Date() } ?? false) }
 
@@ -62,7 +52,7 @@ struct EtaText: View {
 
     var body: some View {
         if let eta = job.eta, job.hasEta {
-            Text(timerInterval: Date()...eta, countsDown: true)
+            Text(timerInterval: min(Date(), eta)...eta, countsDown: true)   // min: the ETA may pass just now
                 .monospacedDigit()
                 .multilineTextAlignment(.center)
         }
@@ -292,7 +282,7 @@ struct JobLine: View {
             Text("pausing… it stops at its next report")
         } else if let eta = job.eta, job.hasEta {
             HStack(spacing: 3) {
-                Text(timerInterval: Date()...eta, countsDown: true).monospacedDigit()
+                EtaText(job: job)
                 Text("left · done at")
                 Text(eta, style: .time)
             }

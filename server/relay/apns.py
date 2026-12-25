@@ -19,6 +19,7 @@ log = logging.getLogger("relay.apns")
 
 HOSTS = {"production": "https://api.push.apple.com", "development": "https://api.sandbox.push.apple.com"}
 TOKEN_LIFETIME_S = 50 * 60  # Apple: refresh between 20 and 60 minutes
+RETRY_S = (2, 10, 60)       # an outage of the network or of Apple: try an important push again after these
 GONE_REASONS = {"BadDeviceToken", "Unregistered", "DeviceTokenNotForTopic", "ExpiredToken"}
 
 
@@ -33,6 +34,11 @@ class Push:
     priority: int = 10
     collapse_id: str | None = None
     note: str = ""            # what it is, for the log (never a token or a job title)
+
+
+def encode(payload) -> bytes:
+    """JSON as sent. Real UTF-8: escaped (\\uXXXX), Chinese titles took twice the room and broke Apple's 4 KB limit."""
+    return json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
 
 
 def _b64(data: bytes) -> str:
@@ -70,7 +76,7 @@ class Apns:
         return self._jwt[1]
 
     def send(self, push: Push) -> str:
-        """'ok', 'gone' (the token no longer exists) or 'error'."""
+        """'ok', 'gone' (the token no longer exists), 'retry' (Apple is busy) or 'error'."""
         if self.memory:
             self.sent.append(push)
             return "gone" if push.token.startswith("gone") else "ok"
@@ -85,7 +91,7 @@ class Apns:
             headers["apns-collapse-id"] = push.collapse_id
         host = HOSTS.get(push.environment, HOSTS["production"])
         resp = self._client.post(f"{host}/3/device/{push.token}", headers=headers,
-                                 content=json.dumps(push.payload, separators=(",", ":")).encode())
+                                 content=encode(push.payload))
         if resp.status_code == 200:
             log.info("push sent: %s", push.note or push.kind)
             return "ok"
@@ -97,7 +103,7 @@ class Apns:
             log.info("push: %s token gone (%s)", push.slot, reason or resp.status_code)
             return "gone"
         log.warning("push refused: %s %s (%s)", resp.status_code, reason, push.note or push.kind)
-        return "error"
+        return "retry" if resp.status_code == 429 or resp.status_code >= 500 else "error"
 
 
 class Sender:
@@ -131,8 +137,15 @@ class Sender:
                 if self._marks:
                     self._marks.pop(0).set()
                 continue
-            try:
-                if self.apns.send(push) == "gone":
-                    self.on_gone(push)
-            except Exception as exc:  # one failed push must not stop the others
-                log.warning("push failed: %s (%s)", type(exc).__name__, push.note or push.kind)
+            # starts, ends, state changes and notifications are tried again; the next progress update replaces a lost one
+            for wait in (*RETRY_S, None) if push.priority == 10 else (None,):
+                try:
+                    result = self.apns.send(push)
+                    if result == "gone":
+                        self.on_gone(push)
+                except Exception as exc:  # one failed push must not stop the others
+                    log.warning("push failed: %s (%s)", type(exc).__name__, push.note or push.kind)
+                    result = "retry"
+                if result != "retry" or wait is None:
+                    break
+                time.sleep(wait)

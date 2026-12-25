@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import threading
 import time
 import urllib.error
@@ -10,7 +11,7 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
-from relay.apns import Apns
+from relay.apns import Apns, Push, Sender, encode
 from relay.live import KEEPALIVE_S, ROTATE_S
 from relay.main import build, handler_for
 
@@ -151,7 +152,7 @@ def test_replaced_before_eight_hours(env):
     relay.update_device(device, {"activity": {"id": "A1", "token": "t" * 64}})
     sent()
     clock.t += ROTATE_S + 1
-    relay.tick()
+    relay.post_jobs([job()], [])
     end, start = sent()
     assert end.payload["aps"]["event"] == "end" and start.slot == "start_token"
 
@@ -304,7 +305,7 @@ def test_activity_ended_by_ios_comes_back(env):
     relay.update_device(device, {"activity": {"id": "A1", "token": "t" * 64}})
     sent()
     clock.t += CHECK_S + 1
-    relay.tick()
+    relay.post_jobs([job()], [])
     pushes = sent()
     checks = [p for p in pushes if p.kind == "background"]
     assert len(checks) == 1 and checks[0].slot == "push_token" and checks[0].priority == 5
@@ -336,3 +337,92 @@ def test_short_jobs_start_no_activity(env):
     relay.post_jobs([job(key="b.json", started=clock.t - 61)], [])
     [start] = sent()
     assert start.payload["aps"]["event"] == "start"
+
+
+def test_pc_gone_silent_lets_the_activity_go_stale(env):
+    from relay.live import STALE_S
+    relay, clock, sent = env
+    device, _ = paired(relay)
+    relay.post_jobs([job()], [])
+    heard = clock.t
+    relay.update_device(device, {"activity": {"id": "A1", "token": "t" * 64}})
+    for _ in range(100):
+        clock.t += 30
+        relay.tick()
+    updates = [p.payload["aps"] for p in sent() if p.slot == "activity"]
+    assert {a["stale-date"] for a in updates} == {int(heard + STALE_S)}   # never pushed further out
+    assert max(a["timestamp"] for a in updates) < heard + STALE_S
+    relay.post_jobs([job(fraction=0.9)], [])                              # it is back
+    assert [p.payload["aps"]["event"] for p in sent() if p.slot == "activity"] == ["update"]
+
+
+def test_restart_does_not_end_the_activity(env, tmp_path):
+    relay, clock, sent = env
+    device, _ = paired(relay)
+    relay.post_jobs([job()], [])
+    relay.update_device(device, {"activity": {"id": "A1", "token": "t" * 64}})
+    apns = Apns(memory=True)
+    again, sender = build(tmp_path, apns, clock)
+    again.tick()
+    again.post_jobs([job()], [])
+    sender.drain()
+    assert all(p.payload["aps"]["event"] == "update" for p in apns.sent)
+
+
+def test_unreadable_state_is_not_wiped(tmp_path):
+    (tmp_path / "state.json").write_text("{half")
+    with pytest.raises(ValueError):
+        build(tmp_path, Apns(memory=True))
+    assert (tmp_path / "state.json").read_text() == "{half"
+
+
+def test_long_chinese_titles_fit_a_push(env):
+    relay, _, sent = env
+    paired(relay)
+    relay.post_jobs([job(f"视频处理任务与转换-{i}.json", title="视频转换与修复任务编号" * 5, message="正在处理" * 30)
+                     for i in range(8)], [])
+    [start] = sent()
+    assert len(encode(start.payload)) < 4096 and len(start.payload["aps"]["content-state"]["jobs"]) > 3
+    assert relay.snapshot()["jobs"][0]["message"]   # the app's list keeps them
+
+
+def test_old_pause_requests_are_dropped(env):
+    relay, clock, _ = env
+    relay.post_jobs([job(pausable=True)], [])
+    relay.ask_pause("a.json", True)
+    clock.t += 3600
+    assert relay.take_commands(0) == []
+
+
+def test_pause_survives_a_widget_that_hung_up(tmp_path):
+    relay, _ = build(tmp_path, Apns(memory=True))
+    relay.post_jobs([job(pausable=True)], [])
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler_for(relay, "test", False))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with socket.create_connection(server.server_address) as widget:
+            widget.sendall(f"GET /v1/widget/commands?wait=5 HTTP/1.1\r\nAuthorization: Bearer {relay.widget_key}\r\n\r\n".encode())
+            time.sleep(0.2)
+        time.sleep(0.1)
+        relay.ask_pause("a.json", True)          # goes to the poll nobody listens to any more
+        time.sleep(0.3)
+        assert relay.take_commands(1) == [{"id": "a.json", "pause": True}]
+    finally:
+        server.shutdown()
+
+
+def test_important_pushes_are_tried_again(monkeypatch):
+    monkeypatch.setattr("relay.apns.RETRY_S", (0, 0))
+    tries = []
+
+    class Flaky(Apns):
+        def send(self, push):
+            tries.append(push.note)
+            if tries.count(push.note) == 1:
+                raise OSError("network down")
+            return "retry" if tries.count(push.note) == 2 else "ok"
+    sender = Sender(Flaky(memory=True), lambda push: None)
+    sender.put([Push("d", "activity", "t", "production", "liveactivity", {}, 5, note="progress"),
+                Push("d", "push_token", "t", "production", "alert", {}, 10, note="done")])
+    sender.drain()
+    assert tries == ["progress", "done", "done", "done"]

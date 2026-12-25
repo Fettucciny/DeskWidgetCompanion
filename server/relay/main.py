@@ -13,6 +13,8 @@ import json
 import logging
 import os
 import re
+import select
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -39,6 +41,7 @@ def handler_for(relay: Relay, version: str, behind_cloudflare: bool):
     class Handler(BaseHTTPRequestHandler):
         server_version = "DeskWidgetRelay"
         sys_version = ""
+        timeout = 60   # a client that connects and says nothing doesn't keep a thread
 
         def log_message(self, fmt, *args) -> None:  # no access log: paths and addresses aren't needed
             pass
@@ -50,15 +53,26 @@ def handler_for(relay: Relay, version: str, behind_cloudflare: bool):
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(data)
+            try:
+                self.end_headers()
+                self.wfile.write(data)
+            except OSError:   # the client hung up
+                self.close_connection = True
+
+        def _hung_up(self) -> bool:
+            """Whether the client closed the connection while it waited for an answer."""
+            try:
+                return bool(select.select([self.connection], [], [], 0)[0]) and \
+                    self.connection.recv(1, socket.MSG_PEEK) == b""
+            except OSError:
+                return True
 
         def _body(self) -> dict | None:
             try:
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 return None
-            if length > BODY_MAX:
+            if not 0 <= length <= BODY_MAX:
                 return None
             try:
                 body = json.loads(self.rfile.read(length) or b"{}")
@@ -93,7 +107,10 @@ def handler_for(relay: Relay, version: str, behind_cloudflare: bool):
                     return self._send(401, {"error": "bad key"})
                 match = re.search(r"[?&]wait=(\d+)", self.path)
                 wait = min(COMMAND_WAIT_MAX, int(match.group(1))) if match else 0
-                return self._send(200, {"commands": relay.take_commands(wait)})
+                commands = relay.take_commands(wait)
+                if commands and self._hung_up():   # the widget restarted meanwhile: its next poll gets them
+                    return relay.return_commands(commands)
+                return self._send(200, {"commands": commands})
             self._send(404, {"error": "not found"})
 
         def do_POST(self) -> None:

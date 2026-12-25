@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from .apns import Push
+from .apns import Push, encode
 
 log = logging.getLogger("relay")
 
@@ -32,12 +32,14 @@ _PROGRAMS = {"comsol", "matlab", "python", "python3", "blender", "ffmpeg", "job"
 TITLE_MAX, MESSAGE_MAX = 48, 80
 PROGRESS_EVERY_S = 60          # progress-only updates at most this often
 KEEPALIVE_S = 240              # ... and at least this often while active
-STALE_S = 600                  # the activity looks stale if no update comes for this long
+STALE_S = 600                  # the activity says "no news from the PC" this long after the PC's last report
 DISMISS_S = 900                # an ended activity stays on the Lock Screen this long
 ROTATE_S = 7.5 * 3600          # iOS ends an activity at 8 h: replace it before
 START_RETRY_S = 120            # push-to-start again if the phone reported no activity by then
 START_AFTER_S = 60             # start an activity only for a job that has run this long: a 4-s deploy woke the phone
 CHECK_S = 900                  # while jobs run, wake the app this often to say whether its activity still shows
+COMMAND_S = 120                # a Pause / Continue nobody fetched by then is dropped (the PC was off)
+STATE_MAX = 3500               # bytes of ContentState: a whole push may have 4096
 PAIR_CODE_S = 600
 PAIR_FAILS_MAX = 5
 IP_TRIES_MAX, IP_WINDOW_S = 20, 600
@@ -114,7 +116,10 @@ def content_state(jobs: list[dict], now: float, colours: dict[str, int] | None =
     batches = sorted((v for v in views if v["state"] in ACTIVE and v["batch"]), key=by_start)
     singles = sorted((v for v in views if v["state"] in ACTIVE and not v["batch"]), key=by_start)
     ended = sorted((v for v in views if v["state"] in ENDED), key=lambda v: -(v["endedAt"] or 0))
-    shown = (batches[:BATCHES_SHOWN] + singles + batches[BATCHES_SHOWN:] + ended)[:SHOWN]
+    # no messages: the activity doesn't draw them (the app's list has its own jobs), and a push is small
+    shown = [{**v, "message": ""} for v in (batches[:BATCHES_SHOWN] + singles + batches[BATCHES_SHOWN:] + ended)[:SHOWN]]
+    while len(shown) > 1 and len(encode(shown)) > STATE_MAX:
+        shown.pop()
     pool = [i for i, v in enumerate(shown) if v["state"] in ACTIVE and v["batch"] and v["state"] != "paused"] or \
            [i for i, v in enumerate(shown) if v["state"] in ACTIVE and v["state"] != "paused"] or \
            [i for i, v in enumerate(shown) if v["state"] in ACTIVE and v["batch"]] or \
@@ -159,16 +164,13 @@ class Relay:
         self.jobs: list[dict] = []
         self.jobs_at = 0.0
         self.colours: dict[str, int] = {}
-        self.commands: dict[str, bool] = {}   # job key -> pause (True) or go on (False), for the widget
+        self.commands: dict[str, tuple[bool, float]] = {}   # job key -> (pause or go on, when asked), for the widget
         self.commands_ready = threading.Condition(self.lock)
         self.pair: dict | None = None
         self.ip_tries: dict[str, list[float]] = {}
         self.devices: dict[str, dict] = {}
-        if self.path.exists():
-            try:
-                self.devices = json.loads(self.path.read_text("utf-8")).get("devices", {})
-            except (OSError, ValueError):
-                log.exception("state.json unreadable: starting with no phones")
+        if self.path.exists():  # unreadable: don't start, or the next save would wipe the paired phones
+            self.devices = json.loads(self.path.read_text("utf-8")).get("devices", {})
         self.widget_key = self._widget_key()
 
     # ---------------------------------------------------------------- storage
@@ -208,7 +210,7 @@ class Relay:
                 return "unknown"
             if not job.get("pausable"):
                 return "not pausable"
-            self.commands[key] = bool(pause)   # a newer request for the same job replaces the older
+            self.commands[key] = (bool(pause), self.clock())   # a newer request for the same job replaces the older
             self.commands_ready.notify_all()
             log.info("a phone asked a job to %s", "pause" if pause else "go on")
             return "ok"
@@ -218,9 +220,17 @@ class Relay:
         with self.lock:
             if not self.commands and wait > 0:
                 self.commands_ready.wait(wait)
-            out = [{"id": k, "pause": v} for k, v in self.commands.items()]
+            out = [{"id": k, "pause": pause} for k, (pause, asked) in self.commands.items()
+                   if self.clock() - asked < COMMAND_S]
             self.commands.clear()
             return out
+
+    def return_commands(self, commands: list[dict]) -> None:
+        """The widget hung up before it got these (it restarted): keep them for its next poll."""
+        with self.lock:
+            for c in commands:
+                self.commands.setdefault(c["id"], (c["pause"], self.clock()))
+            self.commands_ready.notify_all()
 
     # ---------------------------------------------------------------- pairing
     def new_pair_code(self) -> dict:
@@ -234,9 +244,10 @@ class Relay:
         """A token for the phone, or None (bad, used up or expired code; too many tries)."""
         now = self.clock()
         with self.lock:
-            tries = [t for t in self.ip_tries.get(ip, []) if now - t < IP_WINDOW_S]
+            self.ip_tries = {i: kept for i, all_ in self.ip_tries.items()
+                             if (kept := [t for t in all_ if now - t < IP_WINDOW_S])}
+            tries = self.ip_tries.setdefault(ip, [])
             tries.append(now)
-            self.ip_tries[ip] = tries
             if len(tries) > IP_TRIES_MAX:
                 log.warning("pairing: too many tries from one address")
                 return None
@@ -350,6 +361,8 @@ class Relay:
         for event in events[:20]:
             if not isinstance(event, dict) or event.get("kind") not in ENDED:
                 continue
+            # sent twice (a retry after a lost answer), it shows once
+            collapse = _hash(json.dumps([event.get("id"), event.get("title"), event.get("body")]))[:32]
             payload = {"aps": {"alert": {"title": _text(event.get("title"), 60),
                                          "body": _text(event.get("body"), 180)},
                                "sound": "default", "thread-id": "computation", "category": "COMPUTATION"},
@@ -357,13 +370,18 @@ class Relay:
             for device_id, dev in self.devices.items():
                 if dev["push_token"]:
                     pushes.append(Push(device_id, "push_token", dev["push_token"], dev["environment"], "alert",
-                                       payload, 10, note=f"job {event['kind']}"))
+                                       payload, 10, collapse, note=f"job {event['kind']}"))
         return pushes
 
     def _plan(self) -> None:
         now = self.clock()
-        state = content_state(self.jobs, now, self.colours)
+        if not self.jobs_at:
+            return  # just started: the PC hasn't said yet what runs (an empty list would end the activity)
         active_keys = [j.get("key") for j in self.jobs if j.get("state") in ACTIVE]
+        if active_keys and now - self.jobs_at >= STALE_S:
+            return  # the PC went silent: its last list is old, so let the activity go stale and say so
+        stale = int(self.jobs_at + STALE_S)
+        state = content_state(self.jobs, now, self.colours)
         sig, states = _signature(state), _states(state)
         pushes: list[Push] = []
         changed = False
@@ -392,7 +410,7 @@ class Relay:
                         first = next(j for j in state["jobs"] if j["state"] in ACTIVE) if state["running"] else None
                         aps = {"timestamp": int(now), "event": "start", "content-state": state,
                                "attributes-type": "ComputationAttributes", "attributes": {"title": "Computation"},
-                               "stale-date": int(now + STALE_S),
+                               "stale-date": stale,
                                "alert": {"title": "Computation started",
                                          "body": first["title"] if first else "A job is running"}}
                         pushes.append(Push(device_id, "start_token", dev["start_token"], env, "liveactivity",
@@ -417,7 +435,7 @@ class Relay:
                     priority, note = 5, "activity update (keep-alive)"
                 else:
                     continue
-                pushes.append(activity_push("update", priority, note, {"stale-date": int(now + STALE_S)}))
+                pushes.append(activity_push("update", priority, note, {"stale-date": stale}))
                 act.update(sig=sig, states=states, sent=now)
                 changed = True
             else:

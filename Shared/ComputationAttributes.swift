@@ -72,7 +72,7 @@ struct Job: Codable, Hashable, Identifiable {
     }
 
     static func count(_ value: Double) -> String {
-        value.rounded() == value ? String(Int(value)) : String(format: "%.3g", value)
+        String(format: value.rounded() == value ? "%.0f" : "%.3g", value)   // Int(value) would crash on a huge one
     }
 }
 

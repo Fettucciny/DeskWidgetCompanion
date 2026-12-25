@@ -60,7 +60,7 @@ POST /v1/jobs/pause   {"id": "<job id>", "pause": true | false}
 ```swift
 struct ComputationAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
-        var jobs: [Job]          // at most 8: running batches (at most 2, oldest first), running jobs
+        var jobs: [Job]          // at most 8 (fewer if they don't fit a push): running batches (at most 2, oldest first), running jobs
                                  // (oldest first), then the newest finished; the app shows what fits
         var running: Int         // jobs running now (more than `jobs` may show); paused ones not counted
         var paused: Int?         // jobs paused at the user's request
@@ -85,7 +85,7 @@ struct Job: Codable, Hashable {
     var etaAt: Double?           // epoch when it should finish (ProgressView(timerInterval:) / Text(timerInterval:))
     var startedAt: Double
     var endedAt: Double?
-    var message: String          // at most 80 characters
+    var message: String          // at most 80 characters; always "" in a push (not drawn there, and a push holds 4 KB)
     var short: String?           // label for small spaces, made by the relay ("F1-TB-4Hz", "F1 study")
     var colour: Int?             // 0...5, the job's colour; no two current jobs share one, a job keeps its own
     var pausable: Bool?          // the job can pause: the app offers Pause / Continue
@@ -102,7 +102,7 @@ What the relay sends (topic `com.fettucciny.deskwidget.push-type.liveactivity`):
 |---|---|
 | A job has run a minute (shorter jobs start none: a 4-s deploy woke the phone) and the phone shows no activity | **push-to-start** to `start_token`: `event: start`, `attributes-type: ComputationAttributes`, `attributes: {"title": "Computation"}`, an alert ("Computation started", the job's title, no sound) |
 | A job starts, ends or changes state | **update**, priority 10, at once |
-| Progress only | **update**, priority 5, at most once a minute; every 4 minutes even without change, so `stale-date` (now + 10 min) only passes when the PC stops reporting |
+| Progress only | **update**, priority 5, at most once a minute; every 4 minutes even without change, until the PC stops reporting: `stale-date` is 10 min after its last report, and after that the relay sends nothing, so the activity says "no news from the PC" |
 | No job runs any more | **end** with the final state, `dismissal-date` now + 15 min |
 | Jobs run and an activity is up | every 15 minutes a **background push** (`apns-push-type: background`, priority 5, topic `com.fettucciny.deskwidget`, `{"aps": {"content-available": 1}, "check": "activity"}`) to `push_token`; the woken app answers with `PUT /v1/device` as on opening (the activity, or `activity_gone: true`) |
 | An activity has run 7.5 hours | **end** it and push-to-start a new one (iOS ends activities at 8 hours) |
@@ -117,6 +117,7 @@ ran at least a minute, as DeskWidget's own toast:
  "job": {"id": "…", "state": "done"}}
 ```
 
+A push that fails (no network, Apple busy) is tried again after 2, 10 and 60 s, except progress updates.
 Tokens APNs calls gone (410, `BadDeviceToken`, `Unregistered`) are dropped by the relay; the app
 sends new ones when it next runs.
 
@@ -132,7 +133,8 @@ POST /v1/widget/pair   → 200 {"code": "123456", "expires": <epoch>}
 GET  /v1/widget/devices → 200 {"devices": [{"id", "name", "paired", "push": bool, "start": bool, "activity": bool}]}
 DELETE /v1/widget/devices/<id>
 GET  /v1/widget/commands?wait=25 → 200 {"commands": [{"id": "<job key>", "pause": bool}]}
-                       (long poll: answers as soon as a phone asks, else [] after `wait` s, at most 30)
+                       (long poll: answers as soon as a phone asks, else [] after `wait` s, at most 30;
+                       a request nobody fetched within 2 minutes is dropped)
 GET  /health           → 200 {"ok": true, "version": "…"}   (no key)
 ```
 
