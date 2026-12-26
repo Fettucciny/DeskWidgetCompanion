@@ -52,6 +52,8 @@ GET /v1/jobs          → 200 {"state": <ContentState>, "jobs": [<all jobs, same
 DELETE /v1/device     → 200 (unpair this phone)
 POST /v1/jobs/pause   {"id": "<job id>", "pause": true | false}
                       → 202 (passed to DeskWidget), 404 (no such running job), 409 (it can't pause)
+POST /v1/reviews      {"id": "<job id>"} → 200 {"path": "r/<secret>/"}, 404 (it asks for no review)
+                      the review page's address under the relay's, for a web view: see "Reviews"
 401 on any call = the token is no longer valid: show pairing again.
 ```
 
@@ -90,6 +92,7 @@ struct Job: Codable, Hashable {
     var colour: Int?             // 0...5, the job's colour; no two current jobs share one, a job keeps its own
     var pausable: Bool?          // the job can pause: the app offers Pause / Continue
     var pauseAsked: Bool?        // Pause was asked; until the job reports "paused" it shows "pausing…"
+    var review: Int?             // so many QC sheets wait for the user's verdict; `state` is "paused" then
 }
 ```
 
@@ -117,6 +120,8 @@ ran at least a minute, as DeskWidget's own toast:
  "job": {"id": "…", "state": "done"}}
 ```
 
+A job that asks for a review gets one too ("Review needed", `"state": "review"`), however short it ran.
+
 A push that fails (no network, Apple busy) is tried again after 2, 10 and 60 s, except progress updates.
 Tokens APNs calls gone (410, `BadDeviceToken`, `Unregistered`) are dropped by the relay; the app
 sends new ones when it next runs.
@@ -126,8 +131,8 @@ sends new ones when it next runs.
 ```
 POST /v1/widget/jobs   {"jobs": [<Job as DeskWidget's computation.Job: key, title, state, fraction, current,
                                   total, unit, message, started, updated, ended, host, eta, at, batch,
-                                  pausable, pause_asked>],
-                        "events": [{"kind": "done" | "failed" | "lost", "id": "<key>", "title": "…", "body": "…"}]}
+                                  pausable, pause_asked, review, asked>],
+                        "events": [{"kind": "done" | "failed" | "lost" | "review", "id": "<key>", "title": "…", "body": "…"}]}
                        → 200 {"devices": <paired phones>}
 POST /v1/widget/pair   → 200 {"code": "123456", "expires": <epoch>}
 GET  /v1/widget/devices → 200 {"devices": [{"id", "name", "paired", "push": bool, "start": bool, "activity": bool}]}
@@ -135,6 +140,8 @@ DELETE /v1/widget/devices/<id>
 GET  /v1/widget/commands?wait=25 → 200 {"commands": [{"id": "<job key>", "pause": bool}]}
                        (long poll: answers as soon as a phone asks, else [] after `wait` s, at most 30;
                        a request nobody fetched within 2 minutes is dropped)
+                       or {"id": "<fetch id>", "fetch": {…}}: see "Reviews"
+POST /v1/widget/fetched/<fetch id>   the answer to a fetch, as the raw body
 GET  /health           → 200 {"ok": true, "version": "…"}   (no key)
 ```
 
@@ -143,6 +150,16 @@ GET  /health           → 200 {"ok": true, "version": "…"}   (no key)
 asks through `POST /v1/jobs/pause`; the relay keeps the newest request per job and hands it to the widget's
 long poll, which makes the same call as the Computation window's Pause button. The widget ignores requests
 for jobs that didn't say they can pause. A paused job keeps the Live Activity open.
+
+**Reviews** (2026-12-26): QC sheets a job wants accepted or rejected. The app shows the PC's own review page
+(DeskWidget's `assets/review.html`) in a web view; the relay keeps none of it, it only passes requests on.
+`POST /v1/reviews` makes a secret for this phone and this question (`asked`), valid for a day and until the
+phone is unpaired. Whatever the page asks under `/r/<secret>/` goes to the widget's long poll as
+`{"id", "fetch": {"session", "job", "asked", "method", "path", "range", "body"}}`; the widget gets it from its local
+review server and posts it back with `X-Status`, `Content-Type`, `Content-Length`, `Content-Range` and
+`Accept-Ranges`. That upload is streamed straight into the phone's answer. No answer within 20 s: 503. The widget
+refuses a `fetch` whose `asked` isn't the current question. The page calls the web view's message handler `sent`
+once the verdicts reached the script.
 
 The widget posts at once when a job's state changes, otherwise at most every 30 seconds while a
 job runs. The relay keeps the last list in memory only.

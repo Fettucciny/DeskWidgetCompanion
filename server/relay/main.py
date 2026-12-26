@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import queue
 import re
 import select
 import socket
@@ -27,6 +28,7 @@ log = logging.getLogger("relay")
 BODY_MAX = 256 * 1024
 COMMAND_WAIT_MAX = 30    # seconds the widget's long poll for Pause / Continue may hold
 TICK_S = 30
+REVIEW_WAIT_S = 20       # how long a review page waits for the PC
 
 
 def build(data_dir: Path, apns: Apns, clock=time.time) -> tuple[Relay, Sender]:
@@ -48,9 +50,11 @@ def handler_for(relay: Relay, version: str, behind_cloudflare: bool):
 
         # -- helpers
         def _send(self, status: int, body: dict | None = None) -> None:
-            data = json.dumps(body if body is not None else {}).encode()
+            self._write(status, "application/json", json.dumps(body if body is not None else {}).encode())
+
+        def _write(self, status: int, kind: str, data: bytes) -> None:
             self.send_response(status)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
             try:
@@ -68,10 +72,7 @@ def handler_for(relay: Relay, version: str, behind_cloudflare: bool):
                 return True
 
         def _body(self) -> dict | None:
-            try:
-                length = int(self.headers.get("Content-Length") or 0)
-            except ValueError:
-                return None
+            length = self._length()
             if not 0 <= length <= BODY_MAX:
                 return None
             try:
@@ -89,9 +90,65 @@ def handler_for(relay: Relay, version: str, behind_cloudflare: bool):
                 return self.headers["CF-Connecting-IP"].strip()
             return self.client_address[0]
 
+        def _length(self) -> int:
+            """The body's length, -1 if it isn't given properly."""
+            text = self.headers.get("Content-Length") or "0"
+            return int(text) if text.isdecimal() else -1
+
+        # -- reviews: the phone's page <-> the PC
+        def _copy(self, source, length: int, out) -> None:
+            while length > 0 and (chunk := source.read(min(length, 1 << 16))):
+                out.write(chunk)
+                length -= len(chunk)
+
+        def _text(self, status: int, text: str) -> None:
+            self._write(status, "text/plain; charset=utf-8", text.encode())
+
+        def _review(self) -> None:
+            """/r/<secret>/<path>: the widget answers this one (services/phone.py there)."""
+            token, _, path = self.path.split("?")[0][len("/r/"):].partition("/")
+            length = self._length()
+            if not 0 <= length <= BODY_MAX:
+                return self._text(400, "This can't be read.")
+            asked = relay.ask_review(token, self.command, path, self.headers.get("Range") or "",
+                                     self.rfile.read(length).decode("utf-8", "replace"))
+            if asked is None:
+                return self._text(404, "This page is no longer valid. Open the review again.")
+            fetch_id, fetch = asked
+            try:
+                status, headers, size, source = fetch.reply.get(timeout=REVIEW_WAIT_S)
+                self.send_response(status)
+                for name, value in headers.items():
+                    self.send_header(name, value)
+                self.send_header("Content-Length", str(size))
+                self.send_header("Cache-Control", "no-store, no-transform")   # Cloudflare keeps and changes nothing
+                self.end_headers()
+                self._copy(source, size, self.wfile)
+            except queue.Empty:
+                self._text(503, "The PC doesn't answer. Is it on?")
+            except OSError:   # one side hung up
+                self.close_connection = True
+            finally:
+                relay.take_fetch(fetch_id)
+                fetch.done.set()
+
+        def _review_reply(self, fetch_id: str) -> None:
+            """The widget's answer: held open while the phone's connection reads the body from it."""
+            fetch, length, status = relay.take_fetch(fetch_id), self._length(), self.headers.get("X-Status") or ""
+            if fetch is None or length < 0 or not re.fullmatch(r"[2-5]\d\d", status):
+                self.close_connection = True
+                return self._send(404, {"error": "nobody waits for this"})
+            headers = {name: self.headers[name] for name in ("Content-Type", "Content-Range", "Accept-Ranges")
+                       if self.headers.get(name)}
+            fetch.reply.put((int(status), headers, length, self.rfile))
+            fetch.done.wait()
+            self._send(200, {"ok": True})
+
         # -- routes
         def do_GET(self) -> None:
             path = self.path.split("?")[0]
+            if path.startswith("/r/"):
+                return self._review()
             if path == "/health":
                 return self._send(200, {"ok": True, "version": version})
             if path == "/v1/jobs":
@@ -115,6 +172,12 @@ def handler_for(relay: Relay, version: str, behind_cloudflare: bool):
 
         def do_POST(self) -> None:
             path = self.path.split("?")[0]
+            if path.startswith("/r/"):
+                return self._review()
+            if path.startswith("/v1/widget/fetched/"):   # not JSON, and any size
+                if not relay.widget_ok(self._bearer()):
+                    return self._send(401, {"error": "bad key"})
+                return self._review_reply(path.rsplit("/", 1)[1])
             body = self._body()
             if body is None:
                 return self._send(400, {"error": "bad body"})
@@ -129,6 +192,12 @@ def handler_for(relay: Relay, version: str, behind_cloudflare: bool):
                 if answer == "ok":
                     return self._send(202, {"ok": True})
                 return self._send(404 if answer == "unknown" else 409, {"error": answer})
+            if path == "/v1/reviews":
+                device = relay.device_for(self._bearer())
+                if device is None:
+                    return self._send(401, {"error": "not paired"})
+                token = relay.open_review(device, str(body.get("id", ""))[:120])
+                return self._send(200, {"path": f"r/{token}/"}) if token else self._send(404, {"error": "no review"})
             if path.startswith("/v1/widget/"):
                 if not relay.widget_ok(self._bearer()):
                     return self._send(401, {"error": "bad key"})

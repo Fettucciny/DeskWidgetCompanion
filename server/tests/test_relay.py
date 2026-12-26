@@ -426,3 +426,57 @@ def test_important_pushes_are_tried_again(monkeypatch):
                 Push("d", "push_token", "t", "production", "alert", {}, 10, note="done")])
     sender.drain()
     assert tries == ["progress", "done", "done", "done"]
+
+
+def test_review_page_goes_through_to_the_pc(tmp_path, monkeypatch):
+    monkeypatch.setattr("relay.main.REVIEW_WAIT_S", 1)
+    clock = Clock()
+    apns = Apns(memory=True)
+    relay, sender = build(tmp_path, apns, clock)
+    _, token = paired(relay)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler_for(relay, "test", False))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def call(method, path, body=None, key="", **headers):
+        req = urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}{path}", data=body, method=method,
+                                     headers={"Authorization": f"Bearer {key}", **headers})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, resp.read(), resp.headers
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read(), exc.headers
+
+    try:
+        relay.post_jobs([job(state="paused", review=3, asked=7.5), job("b.json")],
+                        [{"kind": "review", "id": "a.json", "title": "Review needed", "body": "F1 study"}])
+        sender.drain()
+        assert "job review" in [p.note for p in apns.sent]
+        assert [j["review"] for j in relay.snapshot()["jobs"]] == [3, None]
+        wanted = json.dumps({"id": "a.json"}).encode()
+        assert call("POST", "/v1/reviews", wanted)[0] == 401
+        assert call("POST", "/v1/reviews", b'{"id": "b.json"}', token)[0] == 404   # asks for no review
+        path = "/" + json.loads(call("POST", "/v1/reviews", wanted, token)[1])["path"]
+
+        got = []
+        phone = threading.Thread(target=lambda: got.append(call("GET", path + "f/0/a%20b.png", Range="bytes=0-9")))
+        phone.start()
+        [command] = relay.take_commands(5)
+        ask = command["fetch"]
+        assert (ask["job"], ask["asked"], ask["method"], ask["path"], ask["range"]) == \
+            ("a.json", 7.5, "GET", "f/0/a%20b.png", "bytes=0-9")
+        sheet, back = b"x" * 3_000_000, f"/v1/widget/fetched/{command['id']}"   # more than a JSON body may have
+        answer = {"X-Status": "206", "Content-Type": "image/png", "Content-Range": "bytes 0-9/99"}
+        assert call("POST", back, b"small", "wrong", **answer)[0] == 401
+        assert call("POST", back, sheet, relay.widget_key, **answer)[0] == 200
+        phone.join(5)
+        status, body, headers = got[0]
+        assert (status, body, headers["Content-Range"], headers["Content-Type"]) == (206, sheet, "bytes 0-9/99", "image/png")
+        assert "no-store" in headers["Cache-Control"]
+        assert call("POST", back, b"late", relay.widget_key, **answer)[0] == 404
+
+        assert call("GET", path)[0] == 503 and not relay.fetches and not relay.commands   # the PC is off
+        assert call("GET", "/r/guessed/")[0] == 404
+        relay.unpair("dev1")
+        assert call("GET", path)[0] == 404
+    finally:
+        server.shutdown()

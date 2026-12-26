@@ -2,7 +2,8 @@
 
 An iPhone companion for DeskWidget, a Windows desktop widget. Long computations that report
 their progress to DeskWidget show on the phone as a **Live Activity** (Lock Screen and Dynamic
-Island), and a **notification** arrives when one finishes or fails.
+Island), and a **notification** arrives when one finishes, fails or wants its QC sheets reviewed; the app shows
+the sheets to accept or reject.
 
 | Part | Where | What it does |
 |---|---|---|

@@ -9,7 +9,8 @@ final class AppModel: ObservableObject {
     @Published var loading = false
     @Published var hasActivity = false
     @Published var tab = AppTab.jobs   // here, so a fold or unfold keeps it
-    @Published var asking: Set<String> = []   // jobs whose Pause / Continue is on its way
+    @Published var asking: Set<String> = []   // jobs whose Pause / Continue or Review is on its way
+    @Published var review: OpenReview?
 
     init() {
         NotificationCenter.default.addObserver(forName: Relay.unpairedNotice, object: nil, queue: .main) { [weak self] _ in
@@ -54,6 +55,17 @@ final class AppModel: ObservableObject {
             await refresh()
         } catch {
             self.error = "Couldn't \(pause ? "pause" : "continue") it: \(error.localizedDescription)"
+        }
+    }
+
+    func openReview(_ job: Job) async {
+        asking.insert(job.id)
+        defer { asking.remove(job.id) }
+        do {
+            review = OpenReview(title: job.title, url: try await Relay.shared.reviewURL(job.id))
+            error = nil
+        } catch {
+            self.error = "Couldn't open the review: \(error.localizedDescription)"
         }
     }
 
@@ -193,6 +205,14 @@ struct JobsView: View {
                         HStack(spacing: 8) {
                             JobLine(job: job)
                             if job.canPause { PauseButton(job: job, model: model) }
+                            if job.wantsReview {
+                                Button("Review") { Task { await model.openReview(job) } }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(Palette.warn)
+                                    .foregroundStyle(.black)
+                                    .disabled(model.asking.contains(job.id))
+                                    .accessibilityLabel("Review \(job.title)")
+                            }
                         }
                         .padding(.vertical, 4)
                         .swipeActions(edge: .trailing) {
@@ -237,6 +257,9 @@ struct JobsView: View {
             }
         }
         .refreshable { await model.refresh() }
+        .fullScreenCover(item: $model.review, onDismiss: { Task { await model.refresh() } }) { review in
+            ReviewScreen(review: review) { model.review = nil }
+        }
         .task {
             await model.refresh()
             while !Task.isCancelled {   // while the list shows: progress, and "pausing…" turning into "paused"
@@ -246,9 +269,9 @@ struct JobsView: View {
         }
     }
 
-    /// Running first (oldest first), then queued, then finished (newest first).
+    /// Reviews first (they wait for the user), then running (oldest first), then queued, then finished (newest first).
     static func order(_ a: Job, _ b: Job) -> Bool {
-        func rank(_ j: Job) -> Int { j.isActive ? 0 : (j.state == "queued" ? 1 : 2) }
+        func rank(_ j: Job) -> Int { j.wantsReview ? -1 : j.isActive ? 0 : (j.state == "queued" ? 1 : 2) }
         if rank(a) != rank(b) { return rank(a) < rank(b) }
         if rank(a) == 2 { return (a.endedAt ?? 0) > (b.endedAt ?? 0) }
         return a.startedAt < b.startedAt

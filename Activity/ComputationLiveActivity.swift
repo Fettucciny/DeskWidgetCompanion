@@ -156,7 +156,7 @@ struct SmallGauge: View {
         switch job.state {
         case "done": Image(systemName: "checkmark")
         case "failed", "lost": Image(systemName: "exclamationmark")
-        case "paused": Image(systemName: "pause.fill")
+        case "paused": Image(systemName: job.pauseSymbol)
         default:
             if job.segments > 0 {
                 Text("\(job.doneRuns)/\(job.segments)").contentTransition(.numericText(value: Double(job.doneRuns)))
@@ -248,7 +248,7 @@ struct IslandToken: View {
         switch job.state {
         case "done": Image(systemName: "checkmark").font(.system(size: 9, weight: .heavy))
         case "failed", "lost": Text("!").font(.system(size: 11, weight: .heavy, design: .rounded))
-        case "paused": Image(systemName: "pause.fill").font(.system(size: 9, weight: .heavy))
+        case "paused": Image(systemName: job.pauseSymbol).font(.system(size: 9, weight: .heavy))
         default:
             if job.segments > 0 {
                 number(job.doneRuns, value: Double(job.doneRuns))
@@ -307,7 +307,7 @@ struct IslandLabel: View {
         case "done": return "✓"
         case "failed": return "!"
         case "lost": return "!"
-        case "paused": return "paused"
+        case "paused": return job.pauseWord ?? "paused"
         default:
             if job.segments > 0 { return "\(job.doneRuns)/\(job.segments)" }
             if let fraction = job.fraction { return "\(Int((fraction * 100).rounded()))%" }

@@ -73,6 +73,16 @@ final class Relay {
         _ = try await authorised("POST", "v1/jobs/pause", body: ["id": jobID, "pause": pause])
     }
 
+    /// The address of a job's review page (the PC's own page, through the relay). It holds a secret: this phone's, for a day.
+    func reviewURL(_ jobID: String) async throws -> URL {
+        let data = try await authorised("POST", "v1/reviews", body: ["id": jobID])
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let path = json["path"] as? String, let base = baseURL,
+              let url = URL(string: base.absoluteString + "/" + path)
+        else { throw RelayError("The relay's answer can't be read.") }
+        return url
+    }
+
     func unpair() async {
         _ = try? await authorised("DELETE", "v1/device", body: nil)
         forget()

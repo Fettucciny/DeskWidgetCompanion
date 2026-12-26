@@ -10,6 +10,7 @@ import hmac
 import json
 import logging
 import os
+import queue
 import re
 import secrets
 import threading
@@ -39,6 +40,7 @@ START_RETRY_S = 120            # push-to-start again if the phone reported no ac
 START_AFTER_S = 60             # start an activity only for a job that has run this long: a 4-s deploy woke the phone
 CHECK_S = 900                  # while jobs run, wake the app this often to say whether its activity still shows
 COMMAND_S = 120                # a Pause / Continue nobody fetched by then is dropped (the PC was off)
+REVIEW_S = 86400               # a review page opened on a phone works this long
 STATE_MAX = 3500               # bytes of ContentState: a whole push may have 4096
 PAIR_CODE_S = 600
 PAIR_FAILS_MAX = 5
@@ -103,6 +105,7 @@ def job_view(job: dict, now: float, colour: int | None = None) -> dict:
         "colour": colour,
         "pausable": bool(job.get("pausable")),
         "pauseAsked": bool(job.get("pause_asked") or job.get("pauseAsked")),
+        "review": int(_num(job.get("review")) or 0) or None,
     }
 
 
@@ -150,7 +153,16 @@ def _signature(state: dict) -> str:
 
 def _states(state: dict) -> str:
     """Which jobs are in which state: a change here is sent at once."""
-    return json.dumps([[j["id"], j["state"], j.get("pauseAsked")] for j in state["jobs"]] + [state["running"], state["queued"]])
+    return json.dumps([[j["id"], j["state"], j.get("pauseAsked"), j.get("review")] for j in state["jobs"]] + [state["running"], state["queued"]])
+
+
+class Fetch:
+    """One request of a phone's review page on its way to the PC and back. The answer is streamed: the widget's
+    upload stays open (`done`) while the phone's connection reads from it, so no sheet is held in memory."""
+
+    def __init__(self) -> None:
+        self.reply: queue.Queue = queue.Queue(1)   # (status, headers, length, file)
+        self.done = threading.Event()
 
 
 class Relay:
@@ -164,8 +176,10 @@ class Relay:
         self.jobs: list[dict] = []
         self.jobs_at = 0.0
         self.colours: dict[str, int] = {}
-        self.commands: dict[str, tuple[bool, float]] = {}   # job key -> (pause or go on, when asked), for the widget
+        self.commands: dict[str, tuple[dict, float]] = {}   # job key or fetch id -> (command, when asked), for the widget
         self.commands_ready = threading.Condition(self.lock)
+        self.reviews: dict[str, dict] = {}   # secret in a review page's address -> whose and which question
+        self.fetches: dict[str, Fetch] = {}
         self.pair: dict | None = None
         self.ip_tries: dict[str, list[float]] = {}
         self.devices: dict[str, dict] = {}
@@ -210,7 +224,7 @@ class Relay:
                 return "unknown"
             if not job.get("pausable"):
                 return "not pausable"
-            self.commands[key] = (bool(pause), self.clock())   # a newer request for the same job replaces the older
+            self.commands[key] = ({"id": key, "pause": bool(pause)}, self.clock())   # a newer request for the same job replaces the older
             self.commands_ready.notify_all()
             log.info("a phone asked a job to %s", "pause" if pause else "go on")
             return "ok"
@@ -220,8 +234,7 @@ class Relay:
         with self.lock:
             if not self.commands and wait > 0:
                 self.commands_ready.wait(wait)
-            out = [{"id": k, "pause": pause} for k, (pause, asked) in self.commands.items()
-                   if self.clock() - asked < COMMAND_S]
+            out = [command for command, asked in self.commands.values() if self.clock() - asked < COMMAND_S]
             self.commands.clear()
             return out
 
@@ -229,8 +242,43 @@ class Relay:
         """The widget hung up before it got these (it restarted): keep them for its next poll."""
         with self.lock:
             for c in commands:
-                self.commands.setdefault(c["id"], (c["pause"], self.clock()))
+                self.commands.setdefault(c["id"], (c, self.clock()))
             self.commands_ready.notify_all()
+
+    # ---------------------------------------------------------------- reviews
+    # The page and its sheets are on the PC. A web view can't send the phone's token with every picture, so the
+    # page gets an address with a secret of its own; what it asks goes to the widget as a command.
+    def open_review(self, device_id: str, key: str) -> str | None:
+        """The secret for a job's review page, or None if it doesn't ask for a review (any more)."""
+        with self.lock:
+            now = self.clock()
+            self.reviews = {t: r for t, r in self.reviews.items() if now - r["at"] < REVIEW_S}
+            job = next((j for j in self.jobs if str(j.get("key")) == key and j.get("review")), None)
+            if job is None:
+                return None
+            token = secrets.token_urlsafe(32)
+            self.reviews[token] = {"device": device_id, "job": key, "asked": job.get("asked"), "at": now}
+            return token
+
+    def ask_review(self, token: str, method: str, path: str, range_: str, body: str) -> tuple[str, Fetch] | None:
+        """Pass a request of a review page to the widget; None if its address isn't valid (any more)."""
+        with self.lock:
+            review = self.reviews.get(token)
+            if review is None or review["device"] not in self.devices or self.clock() - review["at"] >= REVIEW_S:
+                return None
+            fetch_id, fetch = secrets.token_urlsafe(16), Fetch()
+            self.fetches[fetch_id] = fetch
+            self.commands[fetch_id] = ({"id": fetch_id, "fetch": {
+                "session": token, "job": review["job"], "asked": review["asked"],
+                "method": method, "path": path, "range": range_, "body": body}}, self.clock())
+            self.commands_ready.notify_all()
+            return fetch_id, fetch
+
+    def take_fetch(self, fetch_id: str) -> Fetch | None:
+        """The widget has the answer, or the phone gave up waiting: either way it is no longer asked."""
+        with self.lock:
+            self.commands.pop(fetch_id, None)
+            return self.fetches.pop(fetch_id, None)
 
     # ---------------------------------------------------------------- pairing
     def new_pair_code(self) -> dict:
@@ -359,7 +407,7 @@ class Relay:
     def _alerts(self, events: list[dict]) -> list[Push]:
         pushes = []
         for event in events[:20]:
-            if not isinstance(event, dict) or event.get("kind") not in ENDED:
+            if not isinstance(event, dict) or event.get("kind") not in (*ENDED, "review"):
                 continue
             # sent twice (a retry after a lost answer), it shows once
             collapse = _hash(json.dumps([event.get("id"), event.get("title"), event.get("body")]))[:32]

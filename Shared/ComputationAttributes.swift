@@ -38,10 +38,12 @@ struct Job: Codable, Hashable, Identifiable {
     var tint: Color { Palette.task(colour) }
     var pausable: Bool? = nil    // it can pause: the app offers Pause / Continue
     var pauseAsked: Bool? = nil  // Pause was asked; it stops at its next report ("pausing…")
+    var review: Int? = nil       // so many QC sheets wait for the user's verdict (the state is then "paused")
 
     /// Running, quiet or paused: not finished, not waiting its turn.
     var isActive: Bool { state == "running" || state == "quiet" || state == "paused" }
     var isPaused: Bool { state == "paused" }
+    var wantsReview: Bool { isPaused && (review ?? 0) > 0 }
     var isPausing: Bool { pauseAsked == true && !isPaused }
     var canPause: Bool { pausable == true && isActive }
     var eta: Date? { etaAt.map { Date(timeIntervalSince1970: $0) } }
@@ -77,11 +79,13 @@ struct Job: Codable, Hashable, Identifiable {
 }
 
 extension ComputationAttributes.ContentState {
-    /// "2 running · 3 queued"
+    /// "1 to review · 2 running · 3 queued"
     var summary: String {
         var parts: [String] = []
+        let reviews = jobs.filter(\.wantsReview).count
+        if reviews > 0 { parts.append("\(reviews) to review") }
         if running > 0 { parts.append("\(running) running") }
-        if let paused, paused > 0 { parts.append("\(paused) paused") }
+        if let paused, paused > reviews { parts.append("\(paused - reviews) paused") }
         if queued > 0 { parts.append("\(queued) queued") }
         if parts.isEmpty { parts.append(jobs.isEmpty ? "idle" : "finished") }
         return parts.joined(separator: " · ")

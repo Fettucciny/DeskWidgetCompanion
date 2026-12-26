@@ -42,8 +42,10 @@ extension Job {
 
     var hasEta: Bool { isActive && !isPaused && (eta.map { $0 > Date() } ?? false) }
 
-    /// "paused", "pausing…" or nil.
-    var pauseWord: String? { isPaused ? "paused" : (isPausing ? "pausing…" : nil) }
+    /// "review", "paused", "pausing…" or nil.
+    var pauseWord: String? { wantsReview ? "review" : (isPaused ? "paused" : (isPausing ? "pausing…" : nil)) }
+    /// In a paused job's ring: an eye when it waits for the user's verdict.
+    var pauseSymbol: String { wantsReview ? "eye.fill" : "pause.fill" }
 }
 
 /// Time left until the ETA, counting down by itself between pushes ("38:12").
@@ -195,7 +197,7 @@ struct JobGauge: View {
         switch job.state {
         case "done": Image(systemName: "checkmark")
         case "failed", "lost": Image(systemName: "exclamationmark")
-        case "paused": Image(systemName: "pause.fill")
+        case "paused": Image(systemName: job.pauseSymbol)
         default:
             if let fraction = job.fraction {
                 Text("\(Int((fraction * 100).rounded()))%")
@@ -276,7 +278,9 @@ struct JobLine: View {
     }
 
     @ViewBuilder private var detail: some View {
-        if job.isPaused {
+        if job.wantsReview, let sheets = job.review {
+            Text(sheets == 1 ? "waiting for your review" : "\(sheets) sheets waiting for your review").foregroundStyle(Palette.warn)
+        } else if job.isPaused {
             Text("paused · Continue goes on from here")
         } else if job.isPausing {
             Text("pausing… it stops at its next report")
