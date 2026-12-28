@@ -34,6 +34,10 @@ width or the camera's position.
 6. **The look:** always dark, DeskWidget's colours (`Palette`). Touch targets at least 44 × 44 pt. On the wider
    screen use the room for more content, not bigger text.
 
+7. **The Claude tab** is a page of DeskWidget's (`assets/claude.html`) and tells the screens apart by its own width
+   (500 px). On the outer screen the picture fills the height and is dragged sideways. On the inner screen the PC gives
+   Claude's window the view's shape, so all of it fits, with the controls in one row; folding or leaving puts it back.
+
 ## The Live Activity
 
 - The Lock Screen strip (`JobStrip`) has no fixed width: `ViewThatFits` shows the longest row of batch blocks

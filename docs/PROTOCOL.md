@@ -165,7 +165,7 @@ once the verdicts reached the script.
 **The Claude window** (2026-12-28): the Claude app's window on the PC, to see and control. Its page and everything it
 asks travel like a review's; the `fetch` says `"window": "claude"` (`job` is empty). The secret lasts 5 minutes after its
 last use. The widget answers `GET` (the page), `POST frame {"seq"}` and `POST input {"do": "tap" | "wheel" | "text" |
-"key", …}`, or 409 with the reason as text. It refuses frames and input until its user allows it (the Computation window's
+"key" | "fit" | "unfit", …}`, or 409 with the reason as text. It refuses frames and input until its user allows it (the Computation window's
 menu; off by default): a paired phone can then do whatever Claude can on that PC. A frame is a line of JSON (`seq`, `w`,
 `h`, `x`, `y`, or `hidden`) and a JPEG of the part that changed since `seq`; it waits up to 8 s for a change.
 
