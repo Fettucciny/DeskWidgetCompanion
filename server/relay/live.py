@@ -41,6 +41,7 @@ START_AFTER_S = 60             # start an activity only for a job that has run t
 CHECK_S = 900                  # while jobs run, wake the app this often to say whether its activity still shows
 COMMAND_S = 120                # a Pause / Continue nobody fetched by then is dropped (the PC was off)
 REVIEW_S = 86400               # a review page opened on a phone works this long
+CLAUDE_S = 300                 # the Claude window's page works this long after its last request
 STATE_MAX = 3500               # bytes of ContentState: a whole push may have 4096
 PAIR_CODE_S = 600
 PAIR_FAILS_MAX = 5
@@ -245,32 +246,49 @@ class Relay:
                 self.commands.setdefault(c["id"], (c, self.clock()))
             self.commands_ready.notify_all()
 
-    # ---------------------------------------------------------------- reviews
+    # ---------------------------------------------------------------- reviews, and the Claude window
     # The page and its sheets are on the PC. A web view can't send the phone's token with every picture, so the
     # page gets an address with a secret of its own; what it asks goes to the widget as a command.
     def open_review(self, device_id: str, key: str) -> str | None:
         """The secret for a job's review page, or None if it doesn't ask for a review (any more)."""
         with self.lock:
             now = self.clock()
-            self.reviews = {t: r for t, r in self.reviews.items() if now - r["at"] < REVIEW_S}
+            self._forget_pages(now)
             job = next((j for j in self.jobs if str(j.get("key")) == key and j.get("review")), None)
             if job is None:
                 return None
             token = secrets.token_urlsafe(32)
-            self.reviews[token] = {"device": device_id, "job": key, "asked": job.get("asked"), "at": now}
+            self.reviews[token] = {"device": device_id, "job": key, "asked": job.get("asked"),
+                                   "until": now + REVIEW_S}
             return token
+
+    def open_claude(self, device_id: str) -> str:
+        """The secret for the page that shows the PC's Claude window. The widget refuses it unless its user allowed it."""
+        with self.lock:
+            now = self.clock()
+            self._forget_pages(now)
+            token = secrets.token_urlsafe(32)
+            self.reviews[token] = {"device": device_id, "job": "", "asked": None, "window": "claude", "until": now + CLAUDE_S}
+            log.info("a phone opened the Claude window")
+            return token
+
+    def _forget_pages(self, now: float) -> None:
+        self.reviews = {t: r for t, r in self.reviews.items() if now < r["until"]}
 
     def ask_review(self, token: str, method: str, path: str, range_: str, body: str) -> tuple[str, Fetch] | None:
         """Pass a request of a review page to the widget; None if its address isn't valid (any more)."""
         with self.lock:
             review = self.reviews.get(token)
-            if review is None or review["device"] not in self.devices or self.clock() - review["at"] >= REVIEW_S:
+            if review is None or review["device"] not in self.devices or self.clock() >= review["until"]:
                 return None
+            if "window" in review:
+                review["until"] = self.clock() + CLAUDE_S
             fetch_id, fetch = secrets.token_urlsafe(16), Fetch()
             self.fetches[fetch_id] = fetch
             self.commands[fetch_id] = ({"id": fetch_id, "fetch": {
                 "session": token, "job": review["job"], "asked": review["asked"],
-                "method": method, "path": path, "range": range_, "body": body}}, self.clock())
+                "method": method, "path": path, "range": range_, "body": body,
+                **({"window": review["window"]} if "window" in review else {})}}, self.clock())
             self.commands_ready.notify_all()
             return fetch_id, fetch
 

@@ -108,7 +108,7 @@ struct RootView: View {
     }
 }
 
-enum AppTab: Hashable { case jobs, settings }
+enum AppTab: Hashable { case jobs, claude, settings }
 
 /// The tabs: one standard TabView on every screen (docs/DESIGN-IPHONE-DUO.md). On the iPhone Duo's inner screen the
 /// system moves the tabs and every toolbar button into the bar on the right edge, below the camera; so every action
@@ -125,6 +125,9 @@ struct MainTabs: View {
                 .tabItem { Label("Jobs", systemImage: "cpu") }
                 .badge(model.response?.state.running ?? 0)
                 .tag(AppTab.jobs)
+            ClaudeView(model: model)
+                .tabItem { Label("Claude", systemImage: "macwindow") }
+                .tag(AppTab.claude)
             NavigationStack { SettingsView(model: model) }
                 .tabItem { Label("Settings", systemImage: "gearshape") }
                 .tag(AppTab.settings)

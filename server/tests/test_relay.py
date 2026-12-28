@@ -480,3 +480,19 @@ def test_review_page_goes_through_to_the_pc(tmp_path, monkeypatch):
         assert call("GET", path)[0] == 404
     finally:
         server.shutdown()
+
+
+def test_claude_window_page(env):
+    relay, clock = env[0], env[1]
+    device, _ = paired(relay)
+    page = relay.open_claude(device)
+    for _ in range(3):   # it lasts while it is used
+        clock.t += 200
+        assert relay.ask_review(page, "POST", "frame", "", '{"seq": 0}')
+        [command] = relay.take_commands(0)
+        assert (command["fetch"]["window"], command["fetch"]["job"]) == ("claude", "")
+    clock.t += 301
+    assert relay.ask_review(page, "POST", "frame", "", "") is None
+    page = relay.open_claude(device)
+    relay.unpair(device)
+    assert relay.ask_review(page, "POST", "input", "", "") is None

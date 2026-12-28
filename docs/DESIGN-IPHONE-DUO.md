@@ -19,7 +19,7 @@ width or the camera's position.
 ## The rules
 
 1. **Every menu item is standard, so the system can move it into the bar.** Tabs are the one `TabView` in
-   `MainTabs` (Jobs, Settings); actions are toolbar items (Refresh, Show on the Lock Screen, Remove this
+   `MainTabs` (Jobs, Claude, Settings); actions are toolbar items (Refresh, Show on the Lock Screen, Remove this
    pairing). Each is a `Label` with a title and an SF Symbol. Never draw a bar or a row of action buttons by
    hand, never opt out of the vertical bar, don't put actions in `.principal`. Buttons inside a page's content
    (Pair, on the pairing form) aren't menu items.

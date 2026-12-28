@@ -54,6 +54,7 @@ POST /v1/jobs/pause   {"id": "<job id>", "pause": true | false}
                       → 202 (passed to DeskWidget), 404 (no such running job), 409 (it can't pause)
 POST /v1/reviews      {"id": "<job id>"} → 200 {"path": "r/<secret>/"}, 404 (it asks for no review)
                       the review page's address under the relay's, for a web view: see "Reviews"
+POST /v1/claude       {} → 200 {"path": "r/<secret>/"}: the page with the PC's Claude window, see "The Claude window"
 401 on any call = the token is no longer valid: show pairing again.
 ```
 
@@ -160,6 +161,13 @@ review server and posts it back with `X-Status`, `Content-Type`, `Content-Length
 `Accept-Ranges`. That upload is streamed straight into the phone's answer. No answer within 20 s: 503. The widget
 refuses a `fetch` whose `asked` isn't the current question. The page calls the web view's message handler `sent`
 once the verdicts reached the script.
+
+**The Claude window** (2026-12-28): the Claude app's window on the PC, to see and control. Its page and everything it
+asks travel like a review's; the `fetch` says `"window": "claude"` (`job` is empty). The secret lasts 5 minutes after its
+last use. The widget answers `GET` (the page), `POST frame {"seq"}` and `POST input {"do": "tap" | "wheel" | "text" |
+"key", …}`, or 409 with the reason as text. It refuses frames and input until its user allows it (the Computation window's
+menu; off by default): a paired phone can then do whatever Claude can on that PC. A frame is a line of JSON (`seq`, `w`,
+`h`, `x`, `y`, or `hidden`) and a JPEG of the part that changed since `seq`; it waits up to 8 s for a change.
 
 The widget posts at once when a job's state changes, otherwise at most every 30 seconds while a
 job runs. The relay keeps the last list in memory only.

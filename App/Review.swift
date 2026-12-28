@@ -20,7 +20,8 @@ struct ReviewScreen: View {
                 if let failure {
                     ContentUnavailableView("Couldn't open the review", systemImage: "eye.slash", description: Text(failure))
                 } else {
-                    ReviewWeb(url: review.url, failure: $failure, close: close)
+                    PageWeb(url: review.url, gone: "It was answered already, or the script no longer waits.",
+                            failure: $failure, close: close)
                         .ignoresSafeArea(.keyboard)   // the web view makes room for the keyboard itself
                 }
             }
@@ -35,12 +36,14 @@ struct ReviewScreen: View {
     }
 }
 
-private struct ReviewWeb: UIViewRepresentable {
+/// A page of the PC's, through the relay. `gone`: what its 404 means; `close`: the page is done.
+struct PageWeb: UIViewRepresentable {
     let url: URL
+    let gone: String
     @Binding var failure: String?
     let close: () -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(failure: $failure, close: close) }
+    func makeCoordinator() -> Coordinator { Coordinator(gone: gone, failure: $failure, close: close) }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -59,15 +62,17 @@ private struct ReviewWeb: UIViewRepresentable {
     func updateUIView(_ web: WKWebView, context: Context) {}
 
     final class Coordinator: NSObject, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler {
+        private let gone: String
         private let failure: Binding<String?>
         private let close: () -> Void
 
-        init(failure: Binding<String?>, close: @escaping () -> Void) {
+        init(gone: String, failure: Binding<String?>, close: @escaping () -> Void) {
+            self.gone = gone
             self.failure = failure
             self.close = close
         }
 
-        /// The page sent the verdicts to the script.
+        /// The page is done: the verdicts reached the script, or its address ran out.
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             close()
         }
@@ -75,8 +80,7 @@ private struct ReviewWeb: UIViewRepresentable {
         /// The page itself didn't come (the PC is off, the review is over): say why instead of showing a bare text.
         func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
             if response.isForMainFrame, let status = (response.response as? HTTPURLResponse)?.statusCode, status != 200 {
-                failure.wrappedValue = status == 503 ? "The PC doesn't answer. Is it on?"
-                    : "It was answered already, or the script no longer waits."
+                failure.wrappedValue = status == 503 ? "The PC doesn't answer. Is it on?" : gone
                 return .cancel
             }
             return .allow

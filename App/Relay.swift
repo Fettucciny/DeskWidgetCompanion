@@ -75,7 +75,16 @@ final class Relay {
 
     /// The address of a job's review page (the PC's own page, through the relay). It holds a secret: this phone's, for a day.
     func reviewURL(_ jobID: String) async throws -> URL {
-        let data = try await authorised("POST", "v1/reviews", body: ["id": jobID])
+        try await pageURL("v1/reviews", ["id": jobID])
+    }
+
+    /// The address of the page with the PC's Claude window: this phone's, until it isn't used for 5 minutes.
+    func claudeURL() async throws -> URL {
+        try await pageURL("v1/claude", [:])
+    }
+
+    private func pageURL(_ call: String, _ body: [String: Any]) async throws -> URL {
+        let data = try await authorised("POST", call, body: body)
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let path = json["path"] as? String, let base = baseURL,
               let url = URL(string: base.absoluteString + "/" + path)

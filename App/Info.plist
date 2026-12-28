@@ -38,6 +38,9 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<!-- the Claude tab -->
+	<key>NSFaceIDUsageDescription</key>
+	<string>Face ID protects the tab that controls Claude on your PC.</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

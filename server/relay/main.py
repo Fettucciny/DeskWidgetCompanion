@@ -198,6 +198,11 @@ def handler_for(relay: Relay, version: str, behind_cloudflare: bool):
                     return self._send(401, {"error": "not paired"})
                 token = relay.open_review(device, str(body.get("id", ""))[:120])
                 return self._send(200, {"path": f"r/{token}/"}) if token else self._send(404, {"error": "no review"})
+            if path == "/v1/claude":
+                device = relay.device_for(self._bearer())
+                if device is None:
+                    return self._send(401, {"error": "not paired"})
+                return self._send(200, {"path": f"r/{relay.open_claude(device)}/"})
             if path.startswith("/v1/widget/"):
                 if not relay.widget_ok(self._bearer()):
                     return self._send(401, {"error": "bad key"})

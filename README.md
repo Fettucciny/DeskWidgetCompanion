@@ -3,7 +3,8 @@
 An iPhone companion for DeskWidget, a Windows desktop widget. Long computations that report
 their progress to DeskWidget show on the phone as a **Live Activity** (Lock Screen and Dynamic
 Island), and a **notification** arrives when one finishes, fails or wants its QC sheets reviewed; the app shows
-the sheets to accept or reject.
+the sheets to accept or reject. Its Claude tab shows the Claude app's window on the PC, to see and control
+(Face ID on the phone; off on the PC until turned on there).
 
 | Part | Where | What it does |
 |---|---|---|
