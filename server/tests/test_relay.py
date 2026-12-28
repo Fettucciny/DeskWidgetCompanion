@@ -13,7 +13,7 @@ import pytest
 
 from relay.apns import Apns, Push, Sender, encode
 from relay.live import KEEPALIVE_S, ROTATE_S
-from relay.main import build, handler_for
+from relay.main import Server, build, handler_for
 
 
 class Clock:
@@ -479,6 +479,49 @@ def test_review_page_goes_through_to_the_pc(tmp_path, monkeypatch):
         relay.unpair("dev1")
         assert call("GET", path)[0] == 404
     finally:
+        server.shutdown()
+
+
+def test_a_sheet_with_many_pictures(tmp_path, monkeypatch):
+    """150 pictures at once, answered 8 at a time and later than the PC has to take them: all arrive."""
+    monkeypatch.setattr("relay.main.REVIEW_WAIT_S", 0.3)
+    relay, _ = build(tmp_path, Apns(memory=True), Clock())
+    device, _ = paired(relay)
+    server = Server(("127.0.0.1", 0), handler_for(relay, "test", False))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url, page = f"http://127.0.0.1:{server.server_address[1]}", relay.open_claude(device)
+    slots, got, stop = threading.Semaphore(8), [], threading.Event()
+
+    def answer(command):
+        with slots:
+            time.sleep(0.05)
+            data = command["fetch"]["path"].encode() * 5000
+            req = urllib.request.Request(f"{url}/v1/widget/fetched/{command['id']}", data=data,
+                                         headers={"Authorization": f"Bearer {relay.widget_key}", "X-Status": "200"})
+            urllib.request.urlopen(req, timeout=20).close()
+
+    def widget():
+        while not stop.is_set():
+            for command in relay.take_commands(0.2):
+                threading.Thread(target=answer, args=(command,), daemon=True).start()
+
+    def phone(i):
+        try:
+            with urllib.request.urlopen(f"{url}/r/{page}/p{i}.jpg", timeout=20) as resp:
+                got.append(resp.read() == f"p{i}.jpg".encode() * 5000)
+        except OSError as exc:
+            got.append(repr(exc))
+
+    threading.Thread(target=widget, daemon=True).start()
+    phones = [threading.Thread(target=phone, args=(i,)) for i in range(150)]
+    try:
+        for t in phones:
+            t.start()
+        for t in phones:
+            t.join(30)
+        assert got == [True] * 150
+    finally:
+        stop.set()
         server.shutdown()
 
 

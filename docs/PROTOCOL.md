@@ -158,7 +158,8 @@ for jobs that didn't say they can pause. A paused job keeps the Live Activity op
 phone is unpaired. Whatever the page asks under `/r/<secret>/` goes to the widget's long poll as
 `{"id", "fetch": {"session", "job", "asked", "method", "path", "range", "body"}}`; the widget gets it from its local
 review server and posts it back with `X-Status`, `Content-Type`, `Content-Length`, `Content-Range` and
-`Accept-Ranges`. That upload is streamed straight into the phone's answer. No answer within 20 s: 503. The widget
+`Accept-Ranges`. That upload is streamed straight into the phone's answer. Not taken by the widget within 20 s: 503 (after that
+it has 70 s more to answer: a sheet can have 100 pictures, and the widget sends 8 at a time). The widget
 refuses a `fetch` whose `asked` isn't the current question. The page calls the web view's message handler `sent`
 once the verdicts reached the script.
 

@@ -50,7 +50,7 @@ start() {   # start the container from image $1
     -e RELAY_BEHIND_CLOUDFLARE=1 -e RELAY_VERSION="$VERSION" \
     --read-only --tmpfs /tmp:size=8m \
     --cap-drop ALL --security-opt no-new-privileges \
-    --memory 128m --pids-limit 64 \
+    --memory 256m --pids-limit 1024 \
     --label net.unraid.docker.webui="http://[IP]:[PORT:$PORT]/health" \
     "$1" >/dev/null
 }

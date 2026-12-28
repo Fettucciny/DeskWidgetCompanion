@@ -292,6 +292,11 @@ class Relay:
             self.commands_ready.notify_all()
             return fetch_id, fetch
 
+    def is_taken(self, fetch_id: str) -> bool:
+        """Whether the widget has fetched this request (so the PC is on)."""
+        with self.lock:
+            return fetch_id not in self.commands
+
     def take_fetch(self, fetch_id: str) -> Fetch | None:
         """The widget has the answer, or the phone gave up waiting: either way it is no longer asked."""
         with self.lock:

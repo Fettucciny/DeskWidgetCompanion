@@ -28,7 +28,8 @@ log = logging.getLogger("relay")
 BODY_MAX = 256 * 1024
 COMMAND_WAIT_MAX = 30    # seconds the widget's long poll for Pause / Continue may hold
 TICK_S = 30
-REVIEW_WAIT_S = 20       # how long a review page waits for the PC
+REVIEW_WAIT_S = 20       # how long a review page waits for the PC to take a request
+ANSWER_WAIT_S = 70       # ... and then for its answer: a sheet can have 100 pictures, sent a few at a time (Cloudflare: 100 s in all)
 
 
 def build(data_dir: Path, apns: Apns, clock=time.time) -> tuple[Relay, Sender]:
@@ -116,7 +117,13 @@ def handler_for(relay: Relay, version: str, behind_cloudflare: bool):
                 return self._text(404, "This page is no longer valid. Open the review again.")
             fetch_id, fetch = asked
             try:
-                status, headers, size, source = fetch.reply.get(timeout=REVIEW_WAIT_S)
+                try:
+                    reply = fetch.reply.get(timeout=REVIEW_WAIT_S)
+                except queue.Empty:
+                    if not relay.is_taken(fetch_id):
+                        raise
+                    reply = fetch.reply.get(timeout=ANSWER_WAIT_S)
+                status, headers, size, source = reply
                 self.send_response(status)
                 for name, value in headers.items():
                     self.send_header(name, value)
@@ -245,6 +252,11 @@ def handler_for(relay: Relay, version: str, behind_cloudflare: bool):
     return Handler
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 256   # a review sheet's pictures all connect at once
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     for noisy in ("httpx", "httpcore", "hpack"):  # httpx logs each request's URL, which holds the phone's token
@@ -266,8 +278,7 @@ def main() -> None:
 
     threading.Thread(target=ticker, name="tick", daemon=True).start()
     port = int(env("RELAY_PORT", "8080"))
-    server = ThreadingHTTPServer(("0.0.0.0", port), handler_for(relay, env("RELAY_VERSION", "dev"),
-                                                                env("RELAY_BEHIND_CLOUDFLARE") == "1"))
+    server = Server(("0.0.0.0", port), handler_for(relay, env("RELAY_VERSION", "dev"), env("RELAY_BEHIND_CLOUDFLARE") == "1"))
     log.info("listening on %d with %d paired phone(s)", port, len(relay.devices))
     server.serve_forever()
 
