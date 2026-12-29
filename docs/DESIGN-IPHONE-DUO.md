@@ -9,8 +9,8 @@ screens and while switching between them. These rules follow the ones MailHub's 
 | Screen | Size (points) | Layout |
 |---|---|---|
 | Flat iPhones | at most 440 on the short side | the normal iPhone layout |
-| Duo, folded: **outer screen** | 466 × 678 | exactly like a flat iPhone: tab bar at the bottom, toolbar at the top |
-| Duo, unfolded: **inner screen** | about 669 × 951 | the same app, with the tabs and every toolbar button in the **reserved bar on the right edge, below the camera** |
+| Duo, folded: **outer screen** | 466 × 678 | the iPhone layout; by third-party notes on iOS 27.1 the tabs and toolbar go in a side bar here too (not checked on the phone) |
+| Duo, unfolded: **inner screen** | about 669 × 951 | the same app, with the tabs and every toolbar button in the **reserved bar on the right edge, below the camera**, when it is held sideways; held upright, iOS keeps the bars at the top and bottom |
 
 Tell the inner screen apart by the window's size (`ScreenKind` in `App/ScreenLayout.swift`: short side ≥ 560 pt on a
 phone), never by the model or `userInterfaceIdiom` alone. Don't hard-code the inner screen's size, the bar's
@@ -35,8 +35,12 @@ width or the camera's position.
    screen use the room for more content, not bigger text.
 
 7. **The Claude tab** is a page of DeskWidget's (`assets/claude.html`) and tells the screens apart by its own width
-   (500 px). On the outer screen the picture fills the height and is dragged sideways. On the inner screen the PC gives
-   Claude's window the view's shape, so all of it fits, with the controls in one row; folding or leaving puts it back.
+   (500 px wide and high). On the outer screen the picture fills the height and is dragged sideways. On the inner screen the PC gives
+   Claude's window the view's shape, so all of it fits; folding or leaving puts it back.
+8. **A page's buttons** (Claude, reviews): on the inner screen the page hands the buttons marked `data-symbol` to the app
+   (the `menu` message: id, title, SF Symbol, off) and hides its own; `PageMenuItems` makes them toolbar items, so iOS puts
+   them in the bar. Adding or changing one needs no app build. Text fields stay on the page. The outer screen's bar is too
+   short for them: there the page keeps its row.
 
 ## The Live Activity
 

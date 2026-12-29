@@ -11,6 +11,7 @@ struct ClaudeView: View {
     @State private var url: URL?
     @State private var failure: String?
     @State private var tries = 0
+    @StateObject private var menu = PageMenu()
 
     private var shows: Bool { model.tab == .claude && phase != .background }
 
@@ -26,7 +27,7 @@ struct ClaudeView: View {
                         Button("Try again") { tries += 1 }.buttonStyle(.borderedProminent)
                     }
                 } else if let url, shows {
-                    PageWeb(url: url, gone: "This page is no longer valid.", failure: $failure) { tries += 1 }
+                    PageWeb(url: url, gone: "This page is no longer valid.", menu: menu, failure: $failure) { tries += 1 }
                         .id(url)
                         .ignoresSafeArea(.keyboard)   // the page makes room for the keyboard itself
                 } else {
@@ -37,6 +38,7 @@ struct ClaudeView: View {
             .navigationTitle("Claude")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                PageMenuItems(items: menu.items, tap: menu.tap)
                 ToolbarItem(placement: .primaryAction) {
                     Button { tries += 1 } label: { Label("Reload", systemImage: "arrow.clockwise") }
                 }
@@ -55,6 +57,7 @@ struct ClaudeView: View {
 
     private func open() async {
         url = nil
+        menu.items = []
         failure = nil
         guard shows else { return }
         do {

@@ -13,6 +13,7 @@ struct ReviewScreen: View {
     let review: OpenReview
     let close: () -> Void
     @State private var failure: String?
+    @StateObject private var menu = PageMenu()
 
     var body: some View {
         NavigationStack {
@@ -21,7 +22,7 @@ struct ReviewScreen: View {
                     ContentUnavailableView("Couldn't open the review", systemImage: "eye.slash", description: Text(failure))
                 } else {
                     PageWeb(url: review.url, gone: "It was answered already, or the script no longer waits.",
-                            failure: $failure, close: close)
+                            menu: menu, failure: $failure, close: close)
                         .ignoresSafeArea(.keyboard)   // the web view makes room for the keyboard itself
                 }
             }
@@ -31,6 +32,40 @@ struct ReviewScreen: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { close() } label: { Label("Close", systemImage: "xmark") }
                 }
+                PageMenuItems(items: menu.items, tap: menu.tap)
+            }
+        }
+    }
+}
+
+/// The buttons a page hands over on the iPhone Duo's inner screen (its `menu` message), as toolbar items: the system puts
+/// only those in the side bar. A tap here clicks the page's own button, so what it does stays the page's business.
+@MainActor
+final class PageMenu: ObservableObject {
+    struct Item: Decodable, Identifiable {
+        let id: String
+        let title: String
+        let symbol: String
+        let off: Bool
+    }
+
+    @Published var items: [Item] = []
+    weak var web: WKWebView?
+
+    func tap(_ item: Item) {
+        web?.evaluateJavaScript("document.getElementById('\(item.id)').click()", completionHandler: nil)
+    }
+}
+
+struct PageMenuItems: ToolbarContent {
+    let items: [PageMenu.Item]   // not the PageMenu itself: SwiftUI wouldn't see that its list changed
+    let tap: (PageMenu.Item) -> Void
+
+    var body: some ToolbarContent {
+        ToolbarItemGroup(placement: .primaryAction) {
+            ForEach(items) { item in
+                Button { tap(item) } label: { Label(item.title, systemImage: item.symbol) }
+                    .disabled(item.off)
             }
         }
     }
@@ -40,21 +75,24 @@ struct ReviewScreen: View {
 struct PageWeb: UIViewRepresentable {
     let url: URL
     let gone: String
+    let menu: PageMenu
     @Binding var failure: String?
     let close: () -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(gone: gone, failure: $failure, close: close) }
+    func makeCoordinator() -> Coordinator { Coordinator(gone: gone, menu: menu, failure: $failure, close: close) }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.userContentController.add(context.coordinator, name: "sent")
+        config.userContentController.add(context.coordinator, name: "menu")
         let web = WKWebView(frame: .zero, configuration: config)
         web.isOpaque = false   // no white flash before the page is there
         web.backgroundColor = .black
         web.scrollView.bounces = false
         web.uiDelegate = context.coordinator
         web.navigationDelegate = context.coordinator
+        menu.web = web
         web.load(URLRequest(url: url))
         return web
     }
@@ -63,18 +101,22 @@ struct PageWeb: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler {
         private let gone: String
+        private let menu: PageMenu
         private let failure: Binding<String?>
         private let close: () -> Void
 
-        init(gone: String, failure: Binding<String?>, close: @escaping () -> Void) {
+        init(gone: String, menu: PageMenu, failure: Binding<String?>, close: @escaping () -> Void) {
             self.gone = gone
+            self.menu = menu
             self.failure = failure
             self.close = close
         }
 
-        /// The page is done: the verdicts reached the script, or its address ran out.
+        /// `menu`: its buttons. `sent`: the page is done, the verdicts reached the script, or its address ran out.
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-            close()
+            guard message.name == "menu" else { return close() }
+            let json = Data((message.body as? String ?? "").utf8)
+            menu.items = (try? JSONDecoder().decode([PageMenu.Item].self, from: json)) ?? []
         }
 
         /// The page itself didn't come (the PC is off, the review is over): say why instead of showing a bare text.
